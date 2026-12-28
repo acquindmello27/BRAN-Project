@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>iPhone camera</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="start">
+  <h1>Use this phone as the TV’s camera</h1>
+  <p>Stand it on or near the TV, sideways, with the back camera facing the room.</p>
+  <button class="big" id="go">Start camera</button>
+  <p class="error" id="error" role="alert"></p>
+</main>
+<div class="stage" id="stage" hidden>
+  <video class="full" id="preview" playsinline autoplay muted></video>
+  <div class="status" id="status" role="status"></div>
+  <div class="bar">
+    <button id="share">Send link to family</button>
+    <button class="quiet" id="flip">Flip camera</button>
+    <button class="quiet" id="mute" aria-pressed="false">Mute</button>
+    <button class="quiet" id="guard" aria-pressed="true">Echo guard: on</button>
+    <button class="end" id="end">End</button>
+  </div>
+</div>
+<script type="module" src="/camera.js"></script>
+</body>
+</html>

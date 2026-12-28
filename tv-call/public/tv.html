@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TV</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="tv">
+<main id="start"><h1>Family TV call</h1><button class="big" id="go" autofocus>Press OK to start</button></main>
+<main id="wait" hidden>
+  <h1 id="title">Scan with the iPhone</h1>
+  <div id="qr"></div>
+  <p id="hint">Open the Camera app and point it at this code. The iPhone becomes the camera.</p>
+</main>
+<div class="stage" id="stage" hidden>
+  <video class="full" id="guest" playsinline autoplay></video>
+</div>
+<video class="self" id="self" playsinline autoplay muted hidden></video>
+<div class="status" id="status" hidden></div>
+<script type="module" src="/tv.js"></script>
+</body>
+</html>

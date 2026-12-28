@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Family call</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="start">
+  <h1>Family video call</h1>
+  <button class="big" id="go">Join the call</button>
+  <p>If your phone asks to use the camera and microphone, tap Allow.</p>
+  <p class="error" id="error" role="alert"></p>
+</main>
+<div class="stage" id="stage" hidden>
+  <video class="full" id="home" playsinline autoplay></video>
+  <video class="self" id="self" playsinline autoplay muted></video>
+  <div class="status" id="status" role="status"></div>
+  <div class="bar"><button class="end big" id="end">End call</button></div>
+</div>
+<script type="module" src="/join.js"></script>
+</body>
+</html>
