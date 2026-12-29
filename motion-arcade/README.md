@@ -154,7 +154,7 @@ before installing a newer one.
 You need [Node.js](https://nodejs.org) 20 or newer.
 
 ```sh
-npm install        # also downloads the body-tracking model (about 30 MB)
+npm install        # also downloads the body-tracking models (about 15 MB)
 npm run dev        # then open the address it prints
 ```
 
