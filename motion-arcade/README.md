@@ -170,6 +170,7 @@ npm run dev        # then open the address it prints
 | `npm run build` | Type-checks and builds the site into `dist/` |
 | `npm test` | Unit tests: tracking maths, game rules, the message format |
 | `npm run e2e` | Plays the built site in a headless browser: pairing, a round, lost and quiet connections, real body tracking on a sample photo. Add `-- --steps` to watch each step. Needs [Playwright](https://playwright.dev) (`npm install --no-save playwright && npx playwright install chromium`) |
+| `npm run e2e -- --cloud` | A short pairing check through the public pairing service instead of a local one. The GitHub workflow runs it on every push |
 | `npm start` | Serves `dist/` together with its own pairing service |
 
 More address options, for tuning:

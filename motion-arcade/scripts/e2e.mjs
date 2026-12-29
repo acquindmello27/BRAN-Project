@@ -13,6 +13,13 @@
 //            photo played through the browser's fake camera), with the phone
 //            upright and on its side, and contacts nobody but its own server.
 //            Needs ffmpeg; skipped without it.
+//   quick    (only when asked for) the short version of "pair": pair, play, and
+//            find each other again after the TV reloads
+//
+// Everything above uses a pairing service started here, so it needs no
+// internet. To try the real thing:
+//
+//   node scripts/e2e.mjs --cloud      "quick", through the public PeerJS service
 //
 // Options:  --only bot,pair,camera   --shots <folder>   --headed   --steps (print each step as it passes)
 import { spawn, spawnSync } from 'node:child_process';
@@ -28,7 +35,8 @@ const option = (name, fallback) => {
   const at = argv.indexOf(`--${name}`);
   return at >= 0 && argv[at + 1] ? argv[at + 1] : fallback;
 };
-const only = option('only', 'bot,pair,camera').split(',');
+const cloud = argv.includes('--cloud');
+const only = option('only', cloud ? 'quick' : 'bot,pair,camera').split(',');
 const shotDir = path.resolve(root, option('shots', 'test-results'));
 const headed = argv.includes('--headed');
 const showSteps = argv.includes('--steps');
@@ -87,7 +95,7 @@ async function startServer() {
   assert(existsSync(path.join(root, 'dist', 'index.html')), 'Nothing built yet. Run "npm run build" first.');
   const port = await freePort();
   const child = spawn(process.execPath, [path.join(root, 'server', 'index.mjs')], {
-    env: { ...process.env, PORT: String(port), PUBLIC_URL: '' },
+    env: { ...process.env, PORT: String(port), PUBLIC_URL: '', SIGNALING: cloud ? 'cloud' : '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -218,6 +226,14 @@ async function readQr(page, selector, jsQR) {
 
 const results = [];
 
+/** On GitHub, also puts the outcome where it shows up next to the run. */
+function annotate(kind, title, text) {
+  if (process.env.GITHUB_ACTIONS !== 'true') return;
+  const data = (value) => String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  const property = (value) => data(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
+  console.log(`::${kind} title=${property(title)}::${data(text)}`);
+}
+
 async function check(name, run) {
   const started = Date.now();
   checkStartedAt = started;
@@ -226,9 +242,11 @@ async function check(name, run) {
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     results.push({ name, ok: true });
     console.log(`  PASS  ${name}${note ? `  (${note})` : ''}  [${seconds}s]`);
+    annotate('notice', name, `Passed in ${seconds}s. ${note || ''}`);
   } catch (err) {
     results.push({ name, ok: false });
     console.log(`  FAIL  ${name}\n      ${String(err.message || err)}`);
+    annotate('error', name, String(err.message || err));
   }
 }
 
@@ -296,6 +314,78 @@ async function botCheck(browser, base) {
     return `score ${shown.real.score}, ${shown.real.stars} stars, ${during.fps} pictures a second`;
   } finally {
     await context.close();
+  }
+}
+
+/** How the phone and the TV ended up reaching each other, such as "host/host" or "relay/relay". */
+function routeOf(tv) {
+  return tv.evaluate(async () => {
+    const stats = await window.motionArcade.link.conn.peerConnection.getStats();
+    let pair = null;
+    stats.forEach((s) => {
+      if (s.type === 'transport' && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId);
+    });
+    if (!pair) return 'unknown';
+    const kind = (id) => (stats.get(id) || {}).candidateType || '?';
+    return `${kind(pair.localCandidateId)}/${kind(pair.remoteCandidateId)}`;
+  });
+}
+
+/**
+ * The short version of the pairing check. With --cloud the two pages find
+ * each other the way a real TV and phone do, through the public service.
+ */
+async function quickCheck(browser, base, devices, jsQR) {
+  const tvContext = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  const phoneContext = await browser.newContext({ ...devices['iPhone 14'] });
+  const problems = [];
+  try {
+    const tv = await tvContext.newPage();
+    watch(tv, 'tv', problems);
+    const lines = [];
+    tv.on('websocket', (ws) => lines.push(ws.url().replace(/\?.*/, '')));
+    // No code in the address: the TV makes up its own, as it does at home.
+    let started = Date.now();
+    await tv.goto(`${base}/`);
+    await until(tv, `the TV to reach the ${cloud ? 'public ' : ''}pairing service`, () => window.motionArcade && window.motionArcade.signal === 'ready', 40000);
+    const registerMs = Date.now() - started;
+    const room = await tv.evaluate(() => window.motionArcade.room);
+    if (cloud) assert(lines.some((url) => /^wss:\/\/0\.peerjs\.com\//.test(url)), `the TV used ${lines.join(', ') || 'no line at all'} instead of the public service`);
+
+    const scanned = await readQr(tv, '.qr-card', jsQR);
+    assert(scanned === `${base}/cam.html?room=${room}`, `the QR code says ${scanned}`);
+    const phone = await phoneContext.newPage();
+    watch(phone, 'phone', problems);
+    await phone.goto(`${scanned}&fake=1`);
+    started = Date.now();
+    await phone.click('#start');
+    await until(tv, 'the TV to see the phone', () => window.motionArcade.screen === 'ready', 40000);
+    const pairMs = Date.now() - started;
+    await until(phone, 'the phone to say it is connected', () => /Connected/.test(document.getElementById('link-pill').textContent));
+    const route = await routeOf(tv);
+
+    await until(tv, 'raised hands to start the game', () => window.motionArcade.screen === 'play', 12000);
+    await until(tv, 'the pretend player to score', () => window.motionArcade.game.score >= 30, 45000);
+    const playing = await describe(tv);
+    assert(playing.poseRate >= 20, `only ${playing.poseRate} poses a second reached the TV`);
+    await tv.screenshot({ path: shot('quick-tv-play.png') });
+
+    // The TV page reloads and takes its old code again; the phone finds it by itself.
+    started = Date.now();
+    await tv.reload();
+    await until(tv, 'the phone to reconnect after the TV reloaded', () => window.motionArcade && window.motionArcade.screen === 'ready', 60000);
+    const backMs = Date.now() - started;
+    assert((await tv.evaluate(() => window.motionArcade.room)) === room, 'the TV did not keep its code over a reload');
+
+    assert(problems.length === 0, problems.join('\n      '));
+    const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
+    return (
+      `${cloud ? 'through 0.peerjs.com: ' : ''}the TV registered in ${seconds(registerMs)}, the phone was connected ${seconds(pairMs)} after its Start tap ` +
+      `(route ${route}), ${playing.poseRate} poses a second, and it was back ${seconds(backMs)} after the TV reloaded`
+    );
+  } finally {
+    await tvContext.close();
+    await phoneContext.close();
   }
 }
 
@@ -558,13 +648,17 @@ mkdirSync(shotDir, { recursive: true });
 const playwright = await loadPlaywright();
 const jsQR = await loadQrReader();
 const server = await startServer();
-console.log(`Motion Arcade end-to-end checks (${server.base})`);
+console.log(`Motion Arcade end-to-end checks (${server.base}${cloud ? ', public pairing service' : ''})`);
 
 const browser = await playwright.chromium.launch({
   headless: !headed,
   args: ['--autoplay-policy=no-user-gesture-required'],
 });
 try {
+  if (only.includes('quick')) {
+    const name = cloud ? 'A phone pairs with the TV through the public pairing service' : 'A phone pairs with the TV (quick check)';
+    await check(name, () => quickCheck(browser, server.base, playwright.devices, jsQR));
+  }
   if (only.includes('bot')) await check('The game plays a round with the robot player', () => botCheck(browser, server.base));
   if (only.includes('pair')) {
     await check('A phone pairs with the TV and a pretend player plays', () => pairCheck(browser, server.base, playwright.devices, jsQR));

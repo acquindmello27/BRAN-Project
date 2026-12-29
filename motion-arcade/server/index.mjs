@@ -7,6 +7,8 @@
 // PUBLIC_URL  public https address of this server, if it sits behind a tunnel
 //             or reverse proxy. The QR code on the TV then points phones there
 //             (iPhones only allow camera access on https pages).
+// SIGNALING   "cloud" to serve the pages only and let them use the public
+//             PeerJS pairing service, as a plain static host would.
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
@@ -23,6 +25,7 @@ if (!existsSync(path.join(root, 'index.html'))) {
 
 const port = Number(process.env.PORT) || 8080;
 const publicUrl = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+const signaling = (process.env.SIGNALING || '').trim() === 'cloud' ? 'cloud' : 'self';
 
 const app = express();
 const server = createServer(app);
@@ -30,7 +33,7 @@ app.disable('x-powered-by');
 
 app.get('/config.json', (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json({ signaling: 'self', ...(publicUrl ? { camUrl: `${publicUrl}/cam.html` } : {}) });
+  res.json({ signaling, ...(publicUrl ? { camUrl: `${publicUrl}/cam.html` } : {}) });
 });
 
 app.get('/healthz', (_req, res) => {
@@ -39,7 +42,7 @@ app.get('/healthz', (_req, res) => {
 
 // Only pose coordinates ever pass between the phone and the TV, and they go
 // directly between the two. This service just introduces them to each other.
-app.use('/peerjs', ExpressPeerServer(server, { path: '/', proxied: !!publicUrl }));
+if (signaling === 'self') app.use('/peerjs', ExpressPeerServer(server, { path: '/', proxied: !!publicUrl }));
 
 app.use(
   express.static(root, {
@@ -52,7 +55,7 @@ app.use(
 );
 
 server.listen(port, () => {
-  console.log(`Motion Arcade is running on port ${port}.`);
+  console.log(`Motion Arcade is running on port ${port}${signaling === 'cloud' ? ', using the public pairing service' : ''}.`);
   for (const list of Object.values(networkInterfaces())) {
     for (const net of list || []) {
       if (net.family === 'IPv4' && !net.internal) console.log(`  On your network: http://${net.address}:${port}/`);

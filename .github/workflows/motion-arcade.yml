@@ -36,6 +36,32 @@ jobs:
       - run: npm run build
       - run: npm test
 
+  pairing:
+    name: Pair through the public pairing service
+    # The game relies on a free public service to introduce the phone and the
+    # TV to each other. This pairs the two pages through it for real, which
+    # tells us whether it works today. A bad day for that service shows up
+    # here as a failed job without failing the whole run.
+    if: github.event_name != 'pull_request'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: motion-arcade
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: motion-arcade/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/e2e.mjs --cloud --steps
+
   tv-app:
     name: Build the Android TV app
     runs-on: ubuntu-latest
