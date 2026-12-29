@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#050416" />
+    <link rel="icon" type="image/png" href="./icons/tv-192.png" />
+    <title>Motion Arcade</title>
+  </head>
+  <body>
+    <div id="stage">
+      <canvas id="game"></canvas>
+
+      <section id="pair" class="screen">
+        <div class="pair-text">
+          <p class="brand">MOTION ARCADE</p>
+          <h1>Your phone is<br />the camera.</h1>
+          <ol class="steps">
+            <li><span class="num">1</span><span><b>Scan the code</b> with your iPhone camera.</span></li>
+            <li><span class="num">2</span><span><b>Tap Start camera</b> and allow camera access.</span></li>
+            <li>
+              <span class="num">3</span
+              ><span><b>Lean the phone</b> against the TV stand, screen facing the room, and step back.</span>
+            </li>
+          </ol>
+          <p class="fine">Video stays on your phone. Only stick-figure points are sent to this screen.</p>
+        </div>
+        <div class="qr-card">
+          <canvas id="qr" width="460" height="460"></canvas>
+          <p class="qr-or">or open</p>
+          <p id="pair-url" class="qr-url"></p>
+          <p class="qr-code">TV code <b id="pair-code"></b></p>
+        </div>
+        <p id="pair-status" class="pair-status"></p>
+      </section>
+
+      <section id="ready" class="screen">
+        <div class="title">
+          <p class="brand">MOTION ARCADE</p>
+          <h1 class="logo">NOVA SLICE</h1>
+        </div>
+        <div class="panel how">
+          <h2>How to play</h2>
+          <div class="rule"><canvas id="icon-gem" width="120" height="120"></canvas><p><b>Swipe</b> your hands through the star gems.</p></div>
+          <div class="rule"><canvas id="icon-nova" width="120" height="120"></canvas><p><b>Slice the golden star</b> for a Supernova: double points!</p></div>
+          <div class="rule"><canvas id="icon-hazard" width="120" height="120"></canvas><p><b>Dodge the dark voids.</b> They cost you points.</p></div>
+        </div>
+        <div class="panel cam">
+          <h2>What the camera sees</h2>
+          <canvas id="camview" width="424" height="318"></canvas>
+          <p id="hint" class="hint"></p>
+        </div>
+      </section>
+
+      <section id="results" class="screen">
+        <div class="results-card">
+          <p class="brand">TIME'S UP</p>
+          <p id="res-score" class="res-score">0</p>
+          <div id="res-stars" class="res-stars">
+            <svg viewBox="0 0 100 100"><path d="M50 5l13.9 28.2 31.1 4.5-22.5 21.9 5.3 31L50 76l-27.8 14.6 5.3-31L5 37.7l31.1-4.5z" /></svg>
+            <svg viewBox="0 0 100 100"><path d="M50 5l13.9 28.2 31.1 4.5-22.5 21.9 5.3 31L50 76l-27.8 14.6 5.3-31L5 37.7l31.1-4.5z" /></svg>
+            <svg viewBox="0 0 100 100"><path d="M50 5l13.9 28.2 31.1 4.5-22.5 21.9 5.3 31L50 76l-27.8 14.6 5.3-31L5 37.7l31.1-4.5z" /></svg>
+          </div>
+          <p id="res-best" class="res-best"></p>
+          <div class="res-stats">
+            <div><b id="res-gems">0</b><span>gems sliced</span></div>
+            <div><b id="res-combo">0</b><span>best combo</span></div>
+            <div><b id="res-acc">0%</b><span>accuracy</span></div>
+          </div>
+        </div>
+      </section>
+
+      <div id="go" class="go">
+        <div class="meter"><div id="meter-fill" class="meter-fill"></div></div>
+        <p id="go-text" class="go-text"></p>
+        <p id="go-sub" class="go-sub"></p>
+      </div>
+
+      <div id="banner" class="banner"></div>
+      <div id="corner" class="corner"></div>
+    </div>
+    <script type="module" src="/src/tv/main.ts"></script>
+  </body>
+</html>

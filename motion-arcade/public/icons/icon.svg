@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="105%" r="115%">
+      <stop offset="0" stop-color="#7a45ff" />
+      <stop offset="0.42" stop-color="#251256" />
+      <stop offset="1" stop-color="#07061a" />
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#38e8ff" stop-opacity="0.55" />
+      <stop offset="1" stop-color="#38e8ff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="blade" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff5fd2" stop-opacity="0" />
+      <stop offset="0.45" stop-color="#ff8be0" />
+      <stop offset="1" stop-color="#ffffff" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)" />
+  <g fill="#ffffff">
+    <circle cx="70" cy="86" r="4" opacity="0.8" />
+    <circle cx="438" cy="150" r="3" opacity="0.6" />
+    <circle cx="404" cy="430" r="4" opacity="0.7" />
+    <circle cx="96" cy="300" r="3" opacity="0.5" />
+    <circle cx="170" cy="52" r="2.5" opacity="0.6" />
+  </g>
+  <circle cx="256" cy="262" r="236" fill="url(#glow)" />
+  <!-- the gem -->
+  <g stroke-linejoin="round">
+    <polygon points="256,112 386,187 329.6,219.5 256,177" fill="#b8f8ff" />
+    <polygon points="386,187 386,337 329.6,304.5 329.6,219.5" fill="#35c9ee" />
+    <polygon points="386,337 256,412 256,347 329.6,304.5" fill="#1695c4" />
+    <polygon points="256,412 126,337 182.4,304.5 256,347" fill="#1687b6" />
+    <polygon points="126,337 126,187 182.4,219.5 182.4,304.5" fill="#3fd0f2" />
+    <polygon points="126,187 256,112 256,177 182.4,219.5" fill="#d6fbff" />
+    <polygon points="256,177 329.6,219.5 329.6,304.5 256,347 182.4,304.5 182.4,219.5" fill="#7ee9ff" />
+    <polygon points="256,177 329.6,219.5 256,262 182.4,219.5" fill="#c9f9ff" opacity="0.75" />
+    <polygon points="256,112 386,187 386,337 256,412 126,337 126,187" fill="none" stroke="#ffffff" stroke-width="7" />
+  </g>
+  <!-- the swipe -->
+  <path d="M40 452 Q268 330 478 50 Q300 356 40 452 Z" fill="url(#blade)" />
+  <g fill="#ffffff">
+    <path d="M430 96 l9 25 25 9 -25 9 -9 25 -9 -25 -25 -9 25 -9z" />
+    <path d="M112 392 l6 16 16 6 -16 6 -6 16 -6 -16 -16 -6 16 -6z" opacity="0.9" />
+  </g>
+</svg>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Motion Arcade</string>
+    <string name="exit_hint">Press Back again to leave Motion Arcade</string>
+    <string name="address_title">Game address</string>
+    <string name="address_open">Open</string>
+    <string name="address_cancel">Cancel</string>
+    <string name="address_reset">Use the built-in address</string>
+</resources>

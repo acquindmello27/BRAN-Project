@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Arcade Cam" />
+    <meta name="theme-color" content="#07061a" />
+    <link rel="apple-touch-icon" href="./icons/cam-180.png" />
+    <link rel="icon" type="image/png" href="./icons/cam-180.png" />
+    <title>Motion Arcade Camera</title>
+  </head>
+  <body>
+    <div id="view">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="overlay"></canvas>
+    </div>
+
+    <div id="topbar">
+      <button id="link-pill" class="pill" type="button">Not connected</button>
+      <button id="perf-pill" class="pill quiet" type="button" aria-label="Tracking speed. Tap to switch between graphics chip and processor."></button>
+    </div>
+    <div id="track-pill" class="pill"></div>
+    <div id="bottombar">
+      <button id="flip" class="chip" type="button">Switch camera</button>
+      <button id="dim-btn" class="chip" type="button">Dim screen</button>
+    </div>
+
+    <section id="panel">
+      <div class="card">
+        <p class="brand">MOTION ARCADE</p>
+        <h1>Your phone is the camera</h1>
+        <label class="code-row" for="room">
+          <span>TV code</span>
+          <input
+            id="room"
+            type="text"
+            maxlength="5"
+            placeholder="•••••"
+            autocapitalize="characters"
+            autocomplete="off"
+            autocorrect="off"
+            spellcheck="false"
+          />
+        </label>
+        <button id="start" class="primary" type="button">Start camera</button>
+        <p id="progress" class="progress"></p>
+        <p id="error" class="error"></p>
+        <ol class="tips">
+          <li>Tap <b>Start camera</b> and allow camera access.</li>
+          <li>Lean the phone against your TV stand, screen facing the room.</li>
+          <li>Step back about 2–3 m (7–10 ft) so it can see you.</li>
+        </ol>
+        <p class="privacy">Video never leaves this phone. Only stick-figure points are sent to your TV.</p>
+      </div>
+    </section>
+
+    <div id="dim"><span id="dim-text"></span></div>
+    <script type="module" src="/src/cam/main.ts"></script>
+  </body>
+</html>
