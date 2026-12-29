@@ -6,3 +6,5 @@ public/models/
 # Test output
 test-results/
 *.log
+# Made by scripts/make-preview.mjs
+preview/

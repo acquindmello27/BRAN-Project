@@ -22,8 +22,19 @@ export interface ScreenAwake {
   want(on: boolean): void;
 }
 
+/** A page shown inside another page may not be allowed a wake lock; asking anyway only earns a complaint in the log. */
+function wakeLockAllowed(): boolean {
+  const policy = (document as Document & { featurePolicy?: { allowsFeature(name: string): boolean } }).featurePolicy;
+  try {
+    return !policy || policy.allowsFeature('screen-wake-lock');
+  } catch {
+    return true;
+  }
+}
+
 export function keepScreenAwake(stage: HTMLElement): ScreenAwake {
   const nav = navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<WakeLockHandle> } };
+  const mayLock = !!nav.wakeLock && wakeLockAllowed();
   let wanted = true;
   let lock: WakeLockHandle | null = null;
   let asking = false;
@@ -58,7 +69,7 @@ export function keepScreenAwake(stage: HTMLElement): ScreenAwake {
       return;
     }
     if (document.visibilityState !== 'visible') return;
-    if (nav.wakeLock && !lock && !asking) {
+    if (nav.wakeLock && mayLock && !lock && !asking) {
       asking = true;
       nav.wakeLock
         .request('screen')
