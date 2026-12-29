@@ -19,7 +19,16 @@ export interface PoseEngineOptions {
   delegate: Delegate | 'auto';
   numPoses: number;
   onProgress(text: string): void;
+  /**
+   * Called if the browser takes the engine's graphics away while it is in use
+   * (phones do that to pages left in the background). The engine is then dead
+   * and has to be made again.
+   */
+  onLost?(): void;
 }
+
+/** Filled in when the site is built (vite.config.ts). */
+declare const __TRACKING_VERSION__: string;
 
 const REMOTE_MODELS = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker';
 const MIN_MODEL_BYTES = 1_000_000;
@@ -73,17 +82,31 @@ export async function createPoseEngine(options: PoseEngineOptions): Promise<Pose
     fetchModel(options.model, options.onProgress),
   ]);
   options.onProgress('Starting body tracking…');
-  const fileset = await vision.FilesetResolver.forVisionTasks(new URL('./mediapipe', document.baseURI).href);
+  // The library's own files keep their names from one version to the next.
+  // Putting the version in their address makes sure a phone never mixes a copy
+  // it has kept from last time with newer code.
+  const files = new URL('./mediapipe/', document.baseURI).href;
+  const stamp = `?v=${encodeURIComponent(__TRACKING_VERSION__)}`;
+  const fileset = {
+    wasmLoaderPath: `${files}vision_wasm_internal.js${stamp}`,
+    wasmBinaryPath: `${files}vision_wasm_internal.wasm${stamp}`,
+  };
 
   const order: Delegate[] = options.delegate === 'auto' ? ['GPU', 'CPU'] : [options.delegate];
   let lastError: unknown = null;
   for (const delegate of order) {
     let landmarker: PoseLandmarker | null = null;
+    // Both ways of tracking read the camera picture through this canvas.
+    const canvas = document.createElement('canvas');
+    const use = { live: true };
+    canvas.addEventListener('webglcontextlost', () => {
+      if (use.live && options.onLost) options.onLost();
+    });
     try {
       landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetBuffer: modelBytes.slice(), delegate },
         // An explicit on-page canvas is the dependable choice on iOS Safari.
-        canvas: document.createElement('canvas'),
+        canvas,
         runningMode: 'VIDEO',
         numPoses: options.numPoses,
         minPoseDetectionConfidence: 0.5,
@@ -91,9 +114,10 @@ export async function createPoseEngine(options: PoseEngineOptions): Promise<Pose
         minTrackingConfidence: 0.5,
         outputSegmentationMasks: false,
       });
-      return wrap(landmarker, delegate, options.model);
+      return wrap(landmarker, delegate, options.model, use);
     } catch (err) {
       lastError = err;
+      use.live = false;
       if (landmarker) {
         try {
           landmarker.close();
@@ -106,7 +130,7 @@ export async function createPoseEngine(options: PoseEngineOptions): Promise<Pose
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
-function wrap(landmarker: PoseLandmarker, delegate: Delegate, model: ModelName): PoseEngine {
+function wrap(landmarker: PoseLandmarker, delegate: Delegate, model: ModelName, use: { live: boolean }): PoseEngine {
   let lastTime = 0;
   const run = (source: TexImageSource, timeMs: number) => {
     // Timestamps handed to the tracker must always increase.
@@ -130,6 +154,9 @@ function wrap(landmarker: PoseLandmarker, delegate: Delegate, model: ModelName):
     delegate,
     model,
     detect: (source, timeMs) => run(source, timeMs),
-    close: () => landmarker.close(),
+    close: () => {
+      use.live = false;
+      landmarker.close();
+    },
   };
 }

@@ -6,4 +6,8 @@
     <string name="address_open">Open</string>
     <string name="address_cancel">Cancel</string>
     <string name="address_reset">Use the built-in address</string>
+    <string name="problem_offline">Check this TV\'s internet connection.</string>
+    <string name="problem_http">Nothing is published at this address yet (the site answered with error %1$d).</string>
+    <string name="problem_secure">The secure connection to this address failed. Check this TV\'s date and time.</string>
+    <string name="not_game_hint">This page is not the game. Press Up to change the address, or OK to load it again.</string>
 </resources>

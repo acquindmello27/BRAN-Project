@@ -1,7 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+/** The installed version of the body-tracking library; see src/cam/pose.ts for why the pages need it. */
+const trackingVersion = String(
+  JSON.parse(readFileSync(here('./node_modules/@mediapipe/tasks-vision/package.json'), 'utf8')).version,
+);
 
 const DEV_SIGNAL_PORT = 9000;
 
@@ -32,6 +38,7 @@ export default defineConfig({
   base: './',
   // (Not while running the unit tests, which need no servers.)
   plugins: process.env.VITEST ? [] : [devSignaling()],
+  define: { __TRACKING_VERSION__: JSON.stringify(trackingVersion) },
   build: {
     // Old enough for the browser engines found in TVs.
     target: 'es2018',

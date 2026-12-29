@@ -79,6 +79,40 @@
       <div id="banner" class="banner"></div>
       <div id="corner" class="corner"></div>
     </div>
+    <script>
+      // For browsers too old to run this page: say so, instead of showing nothing.
+      (function () {
+        function say(text) {
+          if (window.motionArcadeBooted || document.getElementById('cannot-start')) return;
+          var box = document.createElement('div');
+          box.id = 'cannot-start';
+          box.style.cssText =
+            'position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;padding:8vw;box-sizing:border-box;' +
+            'background:#07061a;color:#fff;font:600 3.2vw/1.5 sans-serif;text-align:center';
+          box.textContent = text;
+          document.body.appendChild(box);
+        }
+        var tooOld = 'This TV\u2019s browser is too old to run the game. Update the browser, and on Android TV also \u201cAndroid System WebView\u201d, from the app store. Or try another browser.';
+        window.motionArcadeTooOld = function () {
+          say(tooOld);
+        };
+        window.addEventListener(
+          'error',
+          function (e) {
+            var from = e && e.target;
+            if (from && from.tagName === 'SCRIPT') {
+              say('The page could not be downloaded completely. Check the internet connection, then load it again.');
+            } else if (e && /syntax|unexpected/i.test(String(e.message))) {
+              say(tooOld);
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <script nomodule>
+      window.motionArcadeTooOld();
+    </script>
     <script type="module" src="/src/tv/main.ts"></script>
   </body>
 </html>

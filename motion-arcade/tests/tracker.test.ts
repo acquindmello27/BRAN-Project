@@ -18,6 +18,8 @@ class Session {
   now = 5000; // the TV's clock, milliseconds
   seq = 0;
   starts = 0;
+  /** How far the phone's clock has fallen behind: it stands still while the phone naps. */
+  phoneClockBehindMs = 0;
   private sinceCamera = 0;
 
   constructor(
@@ -37,7 +39,7 @@ class Session {
         this.sinceCamera = 0;
         const sent = figureFrame(this.figureTime, ++this.seq, this.options, this.frame);
         // The phone's clock has nothing to do with ours.
-        sent.time = this.now - this.delayMs + 777000;
+        sent.time = this.now - this.delayMs + 777000 - this.phoneClockBehindMs;
         this.tracker.push(sent, this.now);
       }
       this.tracker.update(this.now, 1 / 60);
@@ -123,6 +125,21 @@ describe('finding the player', () => {
     }
     expect(s.tracker.hands[0].tracked).toBe(true);
     expect(s.tracker.hands[1].tracked).toBe(false);
+  });
+
+  it('finds the hands again after the phone naps and its clock falls behind', () => {
+    for (const napMs of [300, 900, 1900, 5000]) {
+      const s = new Session(ARMS_DOWN_AT, {}, 60, false);
+      s.run(2);
+      expect(s.tracker.hands[0].tracked).toBe(true);
+      // The phone's page is frozen for a moment: nothing arrives, and its clock stops.
+      s.run(napMs / 1000, false);
+      s.phoneClockBehindMs += napMs;
+      s.run(2.5);
+      expect(s.tracker.present, `after a ${napMs} ms nap`).toBe(true);
+      expect(s.tracker.hands[0].tracked, `after a ${napMs} ms nap`).toBe(true);
+      expect(s.tracker.hands[1].tracked, `after a ${napMs} ms nap`).toBe(true);
+    }
   });
 
   it('ignores frames that arrive twice or out of order', () => {

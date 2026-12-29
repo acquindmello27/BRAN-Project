@@ -30,6 +30,8 @@ type Mode = 'camera' | 'pointer' | 'bot';
 const STORE_ROOM = 'ma.tv.room';
 const STORE_BEST = 'ma.nova.best';
 const RESULTS_LOCK_MS = 2500;
+/** With nobody playing or pressing anything for this long, the TV may start its screensaver. */
+const AWAKE_FOR_MS = 10 * 60 * 1000;
 
 const params = new URLSearchParams(window.location.search);
 // The way to play can also be fixed by the page itself, for copies hosted where addresses cannot carry options.
@@ -110,7 +112,11 @@ let fit = 1;
 let offsetX = 0;
 let offsetY = 0;
 const fixedScale = Number(params.get('rs')) || 0;
-const looksLikeTv = /Android/i.test(navigator.userAgent) && !/Mobile/i.test(navigator.userAgent);
+// A guess, used only for a gentler starting picture size and for going full screen on OK.
+const agent = navigator.userAgent;
+const looksLikeTv =
+  /MotionArcadeTV|\bTV\b|SmartTV|GoogleTV|AndroidTV|BRAVIA|AFT[A-Z]|CrKey|Tizen|Web0S/i.test(agent) ||
+  (/Android/i.test(agent) && !/Mobile/i.test(agent));
 let wantScale = fixedScale || (looksLikeTv ? 2 / 3 : 1);
 
 let lastFrameAt = performance.now();
@@ -271,8 +277,49 @@ function setText(node: HTMLElement, text: string): void {
   if (node.textContent !== text) node.textContent = text;
 }
 
+// In a TV browser the remote's Back button never reaches the page as a key: it
+// takes the browser one step back in its history. So a round gets a history
+// step of its own, and Back simply leaves the round.
+let roundStep = false;
+let ownStepBack = false;
+
+function enterRoundStep(): void {
+  if (roundStep || mode !== 'camera') return;
+  try {
+    window.history.pushState({ motionArcadeRound: true }, '');
+    roundStep = true;
+  } catch {
+    // Not allowed here; Back then does whatever the browser makes of it.
+  }
+}
+
+function leaveRoundStep(): void {
+  if (!roundStep) return;
+  roundStep = false;
+  try {
+    ownStepBack = true;
+    window.history.back();
+  } catch {
+    ownStepBack = false;
+  }
+}
+
+window.addEventListener('popstate', () => {
+  if (ownStepBack) {
+    ownStepBack = false;
+    return;
+  }
+  if (!roundStep) return;
+  roundStep = false; // the browser has already taken the step back
+  command('back');
+});
+
 function show(next: Screen): void {
   screen = next;
+  // A button pressed on the screen before must not act on this one.
+  keyStart = false;
+  if (next === 'play') enterRoundStep();
+  else leaveRoundStep();
   els.pair.classList.toggle('on', next === 'pair');
   els.ready.classList.toggle('on', next === 'ready');
   els.results.classList.toggle('on', next === 'results');
@@ -641,6 +688,12 @@ function frame(): void {
   step(now, dt);
   updatePanels(now);
   draw(now, dt);
+
+  if (frameCount % 60 === 0) {
+    // Someone in view, or a round going on, counts as the TV being in use.
+    if (input.present || screen === 'play') lastActiveAt = now;
+    wantAwake(now - lastActiveAt < AWAKE_FOR_MS);
+  }
 }
 
 // ------------------------------------------------------------------- wiring
@@ -681,15 +734,33 @@ function usePointer(): void {
 
 type Command = 'ok' | 'up' | 'down' | 'left' | 'right' | 'back';
 
-const stayAwake = keepScreenAwake(els.stage);
+const awake = keepScreenAwake(els.stage);
+let awakeWanted = true;
+let lastActiveAt = performance.now();
+
+function wantAwake(on: boolean): void {
+  if (on === awakeWanted) return;
+  awakeWanted = on;
+  awake.want(on);
+  // The Android TV app reads this to decide whether to hold the screen on.
+  (window as unknown as { motionArcadeAwake: boolean }).motionArcadeAwake = on;
+}
+
+/** Someone pressed or touched something. */
+function touched(): void {
+  lastActiveAt = performance.now();
+  wantAwake(true);
+  awake.poke();
+  audio.unlock();
+}
 
 /** One press of a remote button. Returns true if the game used it. */
 function command(name: Command): boolean {
-  audio.unlock();
-  stayAwake();
+  touched();
   switch (name) {
     case 'ok':
-      keyStart = true;
+      // Starts a round where one can start; elsewhere it only wakes the sound.
+      if (screen === 'ready' || screen === 'results') keyStart = true;
       return true;
     case 'down':
       audio.toggleMute();
@@ -743,7 +814,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   const key = e.key;
-  audio.unlock();
+  touched();
   if (key === 'm' || key === 'M') {
     audio.toggleMute();
   } else if (key === 'd' || key === 'D') {
@@ -756,15 +827,16 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('pointerdown', () => {
-  audio.unlock();
-  stayAwake();
+  touched();
   // TV browsers turn the remote's OK button into a click.
   if (mode === 'camera') {
-    keyStart = true;
+    if (screen === 'ready' || screen === 'results') keyStart = true;
     fillTheTv();
   }
 });
 window.addEventListener('resize', fitStage);
+// No music from a TV that is showing something else.
+document.addEventListener('visibilitychange', () => audio.setPaused(document.visibilityState !== 'visible'));
 
 fitStage();
 paintIcon('icon-gem', sprites.gems[0].whole);
@@ -799,6 +871,7 @@ void loadConfig().then((loaded) => {
 
 // The Android TV app hands remote buttons to the game through this.
 (window as unknown as { motionArcadeCommand: (name: Command) => boolean }).motionArcadeCommand = command;
+(window as unknown as { motionArcadeAwake: boolean }).motionArcadeAwake = true;
 
 // A handle for automated tests and for poking around from a console.
 (window as unknown as { motionArcade: unknown }).motionArcade = {
@@ -818,5 +891,11 @@ void loadConfig().then((loaded) => {
   },
   get phone() {
     return phone;
+  },
+  get link() {
+    return link;
+  },
+  get awake() {
+    return awakeWanted;
   },
 };

@@ -10,7 +10,8 @@ by moving.
   body in the camera picture, and sends the positions of your joints to the TV
   about 30 times a second.
 - **Video never leaves the phone.** Only stick-figure points (33 pairs of
-  numbers per picture) are sent, straight from the phone to the TV.
+  numbers per picture) are sent, straight from the phone to the TV. See
+  [What leaves the phone](#what-leaves-the-phone).
 
 The first game is **Nova Slice**: star gems fly up through the sky and you
 swipe your hands through them. Slice the golden star for six seconds of double
@@ -47,9 +48,12 @@ points, and keep your hands away from the dark voids. A round lasts one minute.
   <img src="docs/phone-running.jpg" alt="The phone page while tracking: connected, with a stick figure" width="260" />
 </p>
 
-The phone keeps its link to the TV, so next time you only repeat steps 1 and 2.
-Add the phone page to the Home Screen (Share, then Add to Home Screen) and it
-opens with the TV code already filled in.
+The TV keeps its code and the phone remembers it, so next time you only repeat
+steps 1 and 2. Add the phone page to the Home Screen (Share, then Add to Home
+Screen) and it opens in Safari with the TV code already filled in.
+
+With nobody in front of the camera and no button pressed for ten minutes, the
+game stops holding the TV awake, so the TV's screensaver can do its job.
 
 ### Remote buttons
 
@@ -62,6 +66,20 @@ opens with the TV code already filled in.
 
 Some TV browsers use the arrows to move an on-screen pointer instead of passing
 them to the page. OK still works there, and so do raised hands.
+
+### If it does not connect
+
+The line at the top of the phone screen says what is going on.
+
+| The phone says | What to do |
+| --- | --- |
+| No TV is showing code … | Open the game on the TV. If the TV shows a different code, scan its QR code again. |
+| TV … is not answering | The pairing service knows the TV, but the phone cannot reach it. Check that the TV is on and showing the game, put both on the same Wi-Fi (not a guest network), and turn off any VPN or iCloud Private Relay on the phone. |
+| Cannot reach the pairing service | Check the phone's internet connection. If the TV says the same, the public pairing service may be down: see [Your own pairing service](#your-own-pairing-service). |
+| Another phone took over | A second phone connected to the same TV. Tap the line to use this phone again. |
+
+After the phone has been locked or used for something else, it finds the TV
+again by itself within a few seconds of coming back to the page.
 
 ### Getting good tracking
 
@@ -102,9 +120,14 @@ see [Your own pairing service](#your-own-pairing-service).
 
 A browser works, but the app in [`android-tv/`](android-tv) feels more like a
 console. It puts an icon on the TV's home screen, fills the whole screen, keeps
-the screensaver away, plays sound straight away and passes every remote button
-to the game. It is a thin window onto the same web page, so the game still
-updates itself from the website.
+the screensaver away while someone plays, plays sound straight away and passes
+every remote button to the game. It is a thin window onto the same web page, so
+the game still updates itself from the website.
+
+If the app cannot open the game (no internet, or nothing published at its
+address yet) it says so: **OK** tries again and **Up** lets you type another
+address. On remotes with a **Menu** button, that button changes the address
+from anywhere.
 
 The publishing workflow builds it and puts it on the site at
 `tv/motion-arcade-tv.apk`. To install it on the TV:
@@ -146,7 +169,7 @@ npm run dev        # then open the address it prints
 | --- | --- |
 | `npm run build` | Type-checks and builds the site into `dist/` |
 | `npm test` | Unit tests: tracking maths, game rules, the message format |
-| `npm run e2e` | Plays the built site in a headless browser: pairing, a round, real body tracking on a sample photo. Needs [Playwright](https://playwright.dev) (`npm install --no-save playwright && npx playwright install chromium`) |
+| `npm run e2e` | Plays the built site in a headless browser: pairing, a round, lost and quiet connections, real body tracking on a sample photo. Add `-- --steps` to watch each step. Needs [Playwright](https://playwright.dev) (`npm install --no-save playwright && npx playwright install chromium`) |
 | `npm start` | Serves `dist/` together with its own pairing service |
 
 More address options, for tuning:
@@ -193,6 +216,28 @@ camera → body tracking → 33 points ──WebRTC──→ smoothing → hands
   few hundredths of a second ahead to hide camera and network delay.
 - A phone lying on its side with rotation lock on sends a sideways picture.
   The phone page notices and turns the points upright.
+- **Staying connected.** The TV tells the phone "still here" every second. A
+  phone that stops hearing it (after being locked, say) calls the TV again,
+  and both sides re-register with the pairing service when they lose it.
+
+### What leaves the phone
+
+- **To the TV:** the stick-figure points, and once a second a line of status
+  (pictures per second, camera name). Nothing else. This link is encrypted.
+- **To the site the page came from:** ordinary page downloads, including the
+  body-tracking model.
+- **To the pairing service** (PeerJS, unless you run your own): the TV code
+  and the network addresses the two devices need to find each other.
+- **To connection helpers:** as with any WebRTC link, the phone and the TV ask
+  a public server what their network address is (Google's, by default) and,
+  when no direct path exists, pass the encrypted link through a relay
+  (PeerJS's, by default). Set `iceServers` in `public/config.json` to use
+  others.
+- **Not to Google:** the MediaPipe library normally sends usage statistics
+  (counts and timings, no pictures) to Google about once a minute. The phone
+  page stops those requests before they leave
+  ([`src/cam/quiet.ts`](src/cam/quiet.ts)), and an automated check confirms
+  the page contacts nothing but its own site.
 
 ```
 src/shared/   room codes, the message format, the phone-TV link
@@ -210,10 +255,14 @@ the one to copy for a second game.
 
 ## Status
 
-Checked automatically: the unit tests, and the browser checks in
-`scripts/e2e.mjs` using desktop Chromium, including real body tracking on a
-sample photo. The Android TV app and behaviour on a particular TV or iPhone
-model are best confirmed on the devices themselves.
+Checked automatically: the unit tests (tracking maths, game rules, a
+simulation of camera noise and network delay), and the browser checks in
+`scripts/e2e.mjs` using desktop Chromium, which cover pairing by QR code, a
+full round, connections that drop or go quiet, and real body tracking on a
+sample photo. The GitHub workflow also compiles the Android TV app.
+
+Not yet tried on real hardware: an actual TV, an actual iPhone, and the public
+pairing service. Expect to tune things once it has been.
 
 Motion Arcade and Nova Slice are original work and are not affiliated with any
 console maker. All artwork and sound are generated by the code in this folder.

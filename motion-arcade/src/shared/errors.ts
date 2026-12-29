@@ -3,6 +3,8 @@
 const MAX_LINES = 4;
 
 export function installErrorOverlay(): void {
+  // The page's own script has started: the "browser too old" notice in the HTML stands down.
+  (window as unknown as { motionArcadeBooted?: boolean }).motionArcadeBooted = true;
   const lines: string[] = [];
   let box: HTMLDivElement | null = null;
   let hideTimer: ReturnType<typeof setTimeout> | null = null;

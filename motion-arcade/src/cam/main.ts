@@ -13,10 +13,12 @@ import { FLAG_FRONT_CAMERA, FLAG_SYNTHETIC, MAX_POSES, createPoseFrame, encodePo
 import { ROOM_CODE_LENGTH, normalizeRoomCode } from '../shared/room';
 import { storage } from '../shared/storage';
 import { createPoseEngine, type Delegate, type ModelName, type PoseEngine } from './pose';
+import { blockUsageReports, blockedReports } from './quiet';
 import { SYNTHETIC_ASPECT, syntheticPose } from './synthetic';
 import { UprightEstimator, applyTurn, turnedAspect } from './upright';
 
 installErrorOverlay();
+blockUsageReports();
 
 const STORE_ROOM = 'ma.cam.room';
 const STORE_CAMERA = 'ma.cam.camera';
@@ -26,6 +28,11 @@ const SLOW_TRACKING_MS = 40;
 const WARM_UP_PICTURES = 20;
 const JUDGE_AFTER_PICTURES = 60;
 const DIM_AFTER_MS = 30000;
+/** No new camera picture for this long, with the page in view, means the camera has stopped. */
+const CAMERA_SILENT_MS = 3000;
+const CAMERA_REOPEN_EVERY_MS = 6000;
+/** "Connecting…" for longer than this deserves a word about why. */
+const SLOW_CONNECT_MS = 8000;
 const POSE_VALUES = NUM_LANDMARKS * 3;
 
 const params = new URLSearchParams(window.location.search);
@@ -63,6 +70,7 @@ const upright = new UprightEstimator();
 let room = '';
 let link: CamLink | null = null;
 let linkState: CamState = 'connecting';
+let linkStateSince = performance.now();
 let engine: PoseEngine | null = null;
 let stream: MediaStream | null = null;
 let cameras: MediaDeviceInfo[] = [];
@@ -79,6 +87,9 @@ let lastTouchAt = performance.now();
 let loopToken = 0;
 let useVideoFrameCallback = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 let lastCallbackAt = 0;
+let lastPictureAt = 0;
+let lastReopenAt = -1e9;
+let stalls = 0;
 let lastVideoTime = -1;
 let lastPublishAt = 0;
 let detectFailures = 0;
@@ -98,10 +109,29 @@ const engineSpeed: { GPU?: number; CPU?: number } = {};
 let enginePictures = 0;
 let engineMs = 0;
 let changingEngine = false;
+/** Ways of tracking that failed during this visit. They are not tried again unasked. */
+let unusable: { GPU?: boolean; CPU?: boolean } = {};
+let lastEngineFailureAt = -1e9;
+let engineLost = false;
 
 function savedEngine(): EngineChoice {
   const saved = storage.get(STORE_ENGINE);
   return saved === 'GPU' || saved === 'CPU' ? saved : 'auto';
+}
+
+let engineStarts = 0;
+
+async function makeEngine(model: ModelName, delegate: EngineChoice, onProgress: (text: string) => void = () => {}): Promise<PoseEngine> {
+  const made = await createPoseEngine({ model, delegate, numPoses: 1, onProgress, onLost: engineWasLost });
+  engineStarts++;
+  return made;
+}
+
+function resetEngineTiming(): void {
+  enginePictures = 0;
+  engineMs = 0;
+  detectFailures = 0;
+  lastPictureAt = performance.now();
 }
 
 // ---------------------------------------------------------------- start panel
@@ -173,6 +203,7 @@ async function start(): Promise<void> {
       if (link) link.destroy();
       link = new CamLink(room, cfg, {
         onState: (state) => {
+          if (state !== linkState) linkStateSince = performance.now();
           linkState = state;
           renderLink();
         },
@@ -181,18 +212,18 @@ async function start(): Promise<void> {
     }
     if (!fake && !engine) {
       const model: ModelName = params.get('model') === 'full' ? 'full' : 'lite';
+      unusable = {};
       try {
-        engine = await createPoseEngine({ model, delegate: engineChoice, numPoses: 1, onProgress: setProgress });
+        engine = await makeEngine(model, engineChoice, setProgress);
       } catch (err) {
         // A remembered choice that no longer works must not lock the player out.
         if (engineChoice === 'auto' || askedEngine) throw err;
         engineChoice = 'auto';
         storage.set(STORE_ENGINE, 'auto');
-        engine = await createPoseEngine({ model, delegate: 'auto', numPoses: 1, onProgress: setProgress });
+        engine = await makeEngine(model, 'auto', setProgress);
       }
-      enginePictures = 0;
-      engineMs = 0;
     }
+    resetEngineTiming();
     setProgress('');
     running = true;
     document.body.classList.add('running');
@@ -285,6 +316,7 @@ async function switchCamera(deviceId: string, remember: boolean): Promise<void> 
   } finally {
     switching = false;
     lastVideoTime = -1;
+    lastCallbackAt = lastPictureAt = performance.now();
   }
 }
 
@@ -297,15 +329,29 @@ function nextCamera(): void {
   });
 }
 
-let wakeLock: { release(): Promise<void> } | null = null;
+interface WakeLockHandle {
+  release(): Promise<void>;
+  addEventListener(type: 'release', listener: () => void): void;
+}
+let wakeLock: WakeLockHandle | null = null;
+let wakeAsking = false;
 
+/** Keeps the phone from locking itself while it is the camera. Safe to call again and again. */
 async function keepAwake(): Promise<void> {
-  const nav = navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<{ release(): Promise<void> }> } };
-  if (!nav.wakeLock || document.visibilityState !== 'visible') return;
+  const nav = navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<WakeLockHandle> } };
+  if (!nav.wakeLock || wakeLock || wakeAsking || document.visibilityState !== 'visible') return;
+  wakeAsking = true;
   try {
-    wakeLock = await nav.wakeLock.request('screen');
+    const lock = await nav.wakeLock.request('screen');
+    wakeLock = lock;
+    // Phones take it back by themselves now and then; `tick` asks again.
+    lock.addEventListener('release', () => {
+      if (wakeLock === lock) wakeLock = null;
+    });
   } catch {
     wakeLock = null;
+  } finally {
+    wakeAsking = false;
   }
 }
 
@@ -321,6 +367,7 @@ function startVideoLoop(): void {
   const step = () => {
     if (token !== loopToken || !running) return;
     lastCallbackAt = performance.now();
+    stalls = 0;
     processVideoFrame();
     next();
   };
@@ -330,12 +377,14 @@ function startVideoLoop(): void {
 
 function processVideoFrame(): void {
   const video = els.video;
-  if (!engine || switching || changingEngine || video.readyState < 2 || !video.videoWidth) return;
+  if (switching || video.readyState < 2 || !video.videoWidth) return;
   if (!useVideoFrameCallback) {
     if (video.currentTime === lastVideoTime) return; // no new picture yet
     lastVideoTime = video.currentTime;
   }
   const t0 = performance.now();
+  lastPictureAt = t0;
+  if (!engine || changingEngine) return;
   let poses: NormalizedLandmark[][];
   try {
     poses = engine.detect(video, t0);
@@ -363,6 +412,9 @@ function processVideoFrame(): void {
   publish(count, video.videoWidth / video.videoHeight, t0, inferMs, frontCamera ? FLAG_FRONT_CAMERA : 0);
   drawOverlay(video.videoWidth, video.videoHeight);
 
+  // Slow tracking is not a stopped camera: count from when this picture was done.
+  lastPictureAt = performance.now();
+
   // Time it with someone in view, which is the work that matters during play.
   if (count > 0) {
     enginePictures++;
@@ -383,7 +435,7 @@ function judgeEngine(): void {
   const other: Delegate = engine.delegate === 'GPU' ? 'CPU' : 'GPU';
   const theirs = engineSpeed[other];
   if (theirs === undefined) {
-    if (mine > SLOW_TRACKING_MS) void changeEngine(other, false);
+    if (mine > SLOW_TRACKING_MS && !unusable[other]) void changeEngine(other, false);
     return;
   }
   // Both have been timed: keep the faster one from now on.
@@ -408,34 +460,35 @@ async function changeEngine(to: Delegate, settle: boolean): Promise<void> {
   } catch {
     // Nothing to clean up.
   }
-  const make = (delegate: Delegate) => createPoseEngine({ model: old.model, delegate, numPoses: 1, onProgress: () => {} });
   try {
     try {
-      engine = await make(to);
+      engine = await makeEngine(old.model, to);
       if (settle) settleEngine(to);
     } catch {
-      // It does not work on this phone; go back, and stop trying.
-      engine = await make(old.delegate);
-      settleEngine(old.delegate);
+      // It does not start on this phone today; go back and leave it be.
+      unusable[to] = true;
+      engine = await makeEngine(old.model, old.delegate);
     }
   } catch (err) {
     stopRunning(describeError(err));
   } finally {
-    changingEngine = false;
-    enginePictures = 0;
-    engineMs = 0;
-    detectFailures = 0;
-    if (!running && engine) {
-      // The player left while this was loading.
-      try {
-        engine.close();
-      } catch {
-        // Nothing to clean up.
-      }
-      engine = null;
-    }
-    renderTracking();
+    engineSwapDone();
   }
+}
+
+function engineSwapDone(): void {
+  changingEngine = false;
+  resetEngineTiming();
+  if (!running && engine) {
+    // The player left while this was loading.
+    try {
+      engine.close();
+    } catch {
+      // Nothing to clean up.
+    }
+    engine = null;
+  }
+  renderTracking();
 }
 
 /** The player tapped the speed label: use the other way from now on. */
@@ -444,28 +497,54 @@ function toggleEngine(): void {
   void changeEngine(engine.delegate === 'GPU' ? 'CPU' : 'GPU', true);
 }
 
-/** GPU tracking can fail on some devices after it has started; fall back to the slower, dependable CPU path. */
+/** The browser took the tracking engine's graphics away, as phones do with pages left in the background. */
+function engineWasLost(): void {
+  engineLost = true;
+  // Making a new one only works with the page in view; otherwise wait for that.
+  if (document.visibilityState === 'visible') void recoverEngine(null);
+}
+
+/**
+ * Tracking stopped working after it had started. A fresh start usually cures
+ * it; if the same way of tracking fails again soon, the other way takes over
+ * for the rest of this visit. None of this is remembered for next time.
+ */
 async function recoverEngine(err: unknown): Promise<void> {
   const broken = engine;
+  if (!broken || changingEngine || !running) return;
+  const lost = engineLost;
+  engineLost = false;
+  if (!lost) {
+    const now = performance.now();
+    if (now - lastEngineFailureAt < 60000) unusable[broken.delegate] = true;
+    lastEngineFailureAt = now;
+  }
+  const other: Delegate = broken.delegate === 'GPU' ? 'CPU' : 'GPU';
+  const order = [broken.delegate, other].filter((delegate) => !unusable[delegate]);
+
+  changingEngine = true;
   engine = null;
-  if (!broken) return;
+  renderTracking();
   try {
     broken.close();
   } catch {
     // Nothing to clean up.
   }
-  if (broken.delegate !== 'GPU') {
-    stopRunning(describeError(err));
-    return;
-  }
   try {
-    engine = await createPoseEngine({ model: broken.model, delegate: 'CPU', numPoses: 1, onProgress: () => {} });
-    detectFailures = 0;
-    enginePictures = 0;
-    engineMs = 0;
-    settleEngine('CPU');
-  } catch (cpuErr) {
-    stopRunning(describeError(cpuErr));
+    for (const delegate of order) {
+      try {
+        engine = await makeEngine(broken.model, delegate);
+        break;
+      } catch {
+        unusable[delegate] = true;
+      }
+    }
+    if (!engine) {
+      const detail = err ? ` (${describeError(err)})` : '';
+      stopRunning(`Body tracking stopped working on this phone. Tap Start camera to try again.${detail}`);
+    }
+  } finally {
+    engineSwapDone();
   }
 }
 
@@ -567,20 +646,34 @@ const LINK_TEXT: Record<CamState, (code: string) => string> = {
   calling: (code) => `Looking for TV ${code}…`,
   connected: () => 'Connected to your TV',
   'tv-offline': (code) => `No TV is showing code ${code}. Open the game on your TV.`,
+  'no-route': (code) => `TV ${code} is not answering. Is it on, and on the same Wi-Fi as this phone?`,
   replaced: () => 'Another phone took over. Tap here to use this one.',
   unsupported: () => 'This browser cannot connect to the TV.',
 };
 
 function renderLink(): void {
   const good = linkState === 'connected';
-  const bad = linkState === 'tv-offline' || linkState === 'replaced' || linkState === 'unsupported';
-  els.linkPill.className = `pill${good ? ' good' : bad ? ' bad' : ''}`;
-  els.linkPill.textContent = LINK_TEXT[linkState](room);
+  const stuck = linkState === 'connecting' && performance.now() - linkStateSince > SLOW_CONNECT_MS;
+  const bad =
+    stuck || linkState === 'tv-offline' || linkState === 'no-route' || linkState === 'replaced' || linkState === 'unsupported';
+  const text = stuck
+    ? "Cannot reach the pairing service. Check this phone's internet connection."
+    : LINK_TEXT[linkState](room);
+  const className = `pill${good ? ' good' : bad ? ' bad' : ''}`;
+  if (els.linkPill.className !== className) els.linkPill.className = className;
+  if (els.linkPill.textContent !== text) els.linkPill.textContent = text;
+}
+
+/** The camera has stopped handing over pictures although the page is in view. */
+function cameraQuiet(now: number): boolean {
+  return !fake && running && document.visibilityState === 'visible' && now - lastPictureAt > CAMERA_SILENT_MS;
 }
 
 function renderTracking(): void {
-  els.trackPill.className = `pill${hasPose ? ' good' : ''}`;
-  els.trackPill.textContent = hasPose ? 'Tracking you' : 'Step into view';
+  const quiet = cameraQuiet(performance.now());
+  if (quiet) hasPose = false;
+  els.trackPill.className = `pill${hasPose ? ' good' : quiet ? ' bad' : ''}`;
+  els.trackPill.textContent = quiet ? 'Restarting the camera…' : hasPose ? 'Tracking you' : 'Step into view';
   if (changingEngine) {
     els.perfPill.textContent = 'Switching…';
     return;
@@ -604,6 +697,7 @@ function tick(): void {
   if (!running) return;
 
   renderTracking();
+  renderLink();
   if (link) {
     link.send({
       t: 'status',
@@ -618,11 +712,25 @@ function tick(): void {
     });
   }
 
-  // If picture callbacks stop arriving (some browsers stall them), fall back to polling.
-  if (!fake && document.visibilityState === 'visible' && now - lastCallbackAt > 1500) {
-    useVideoFrameCallback = false;
-    if (els.video.paused) void els.video.play().catch(() => {});
-    startVideoLoop();
+  const visible = document.visibilityState === 'visible';
+  if (visible && !wakeLock) void keepAwake();
+  // Lost while something else was going on; now is as good a time as any.
+  if (visible && engineLost && !changingEngine) void recoverEngine(null);
+
+  if (!fake && visible && !switching) {
+    if (now - lastCallbackAt > 1500) {
+      // Picture callbacks stopped arriving (some browsers stall them). Start
+      // them again; if that does not help either, poll for pictures instead.
+      if (++stalls >= 2) useVideoFrameCallback = false;
+      if (els.video.paused) void els.video.play().catch(() => {});
+      startVideoLoop();
+    }
+    if (!changingEngine && now - lastPictureAt > CAMERA_SILENT_MS && now - lastReopenAt > CAMERA_REOPEN_EVERY_MS) {
+      // The camera itself went quiet. Phones pause it for a call or another
+      // app, and do not always hand it back; opening it again does.
+      lastReopenAt = now;
+      void switchCamera(currentDeviceId(), false);
+    }
   }
 
   if (dimmed) {
@@ -673,8 +781,12 @@ document.addEventListener('visibilitychange', () => {
   void keepAwake();
   lastTouchAt = performance.now();
   if (!running || fake) return;
+  // Pictures pause while the page is hidden; give them a moment to return.
+  lastCallbackAt = lastPictureAt = performance.now();
+  if (engineLost) void recoverEngine(null);
   const track = stream ? stream.getVideoTracks()[0] : null;
   if (!track || track.readyState === 'ended') {
+    lastReopenAt = performance.now();
     void switchCamera(currentDeviceId(), false);
   } else if (els.video.paused) {
     void els.video.play().catch(() => {});
@@ -694,5 +806,25 @@ const initialRoom =
 els.room.value = initialRoom;
 els.flip.hidden = true;
 window.setInterval(tick, 1000);
+
+// A handle for the automated checks (scripts/e2e.mjs) and for poking around in a console.
+(window as unknown as { motionArcadeCam?: unknown }).motionArcadeCam = {
+  get link() {
+    return link;
+  },
+  get state() {
+    return linkState;
+  },
+  get engine() {
+    return engine ? engine.delegate : null;
+  },
+  /** How many times a tracking engine has been started. */
+  get engineStarts() {
+    return engineStarts;
+  },
+  get blockedReports() {
+    return blockedReports();
+  },
+};
 
 if (params.get('autostart') === '1') void start();

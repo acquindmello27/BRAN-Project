@@ -36,6 +36,9 @@ const VISIBLE_ON = 0.5;
 const VISIBLE_OFF = 0.2;
 const POSE_TIMEOUT_MS = 500;
 const HAND_TIMEOUT_MS = 350;
+/** How far back to look for the shortest delay between the phone's clock and ours. */
+const LAG_WINDOW_MS = 1500;
+const LAG_WINDOW_MIN_FRAMES = 5;
 const MAX_LEAD_MS = 130;
 /**
  * The hand on screen glides toward where tracking says it is, over about this
@@ -92,6 +95,9 @@ export class PlayerTracker {
   private lastSeq = 0;
   private clockSet = false;
   private clockOffset = 0;
+  private lagWindowAt = 0;
+  private lagWindowBest = Infinity;
+  private lagWindowFrames = 0;
   private hasAnchor = false;
   private rateCount = 0;
   private rateSince = 0;
@@ -146,15 +152,29 @@ export class PlayerTracker {
       this.rateCount = 0;
     }
 
-    // The phone stamps frames with its own clock. The smallest delay we ever
-    // see tells us how the two clocks line up, which lets us place each sample
-    // in time even when the network delivers it late or in a bunch.
+    // The phone stamps frames with its own clock. The smallest delay we see
+    // tells us how the two clocks line up, which lets us place each sample in
+    // time even when the network delivers it late or in a bunch.
     const lag = now - frame.time;
     if (!this.clockSet || lag < this.clockOffset || lag > this.clockOffset + 2000) {
       this.clockOffset = lag;
       this.clockSet = true;
-    } else {
-      this.clockOffset += 0.02;
+      this.lagWindowAt = now;
+      this.lagWindowBest = Infinity;
+      this.lagWindowFrames = 0;
+    }
+    // The clocks do not stay lined up: they drift, and a phone's clock stands
+    // still while the phone naps. So "smallest" means smallest lately. If no
+    // frame for a while has come close to the old best, the clocks have moved.
+    if (lag < this.lagWindowBest) this.lagWindowBest = lag;
+    this.lagWindowFrames++;
+    if (now - this.lagWindowAt >= LAG_WINDOW_MS) {
+      if (this.lagWindowFrames >= LAG_WINDOW_MIN_FRAMES && this.lagWindowBest > this.clockOffset) {
+        this.clockOffset = this.lagWindowBest;
+      }
+      this.lagWindowAt = now;
+      this.lagWindowBest = Infinity;
+      this.lagWindowFrames = 0;
     }
     const sampleAt = frame.time + this.clockOffset;
 

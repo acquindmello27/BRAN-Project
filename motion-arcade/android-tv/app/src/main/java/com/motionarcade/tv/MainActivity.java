@@ -4,14 +4,19 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.net.http.SslError;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.SslErrorHandler;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -22,25 +27,46 @@ import android.widget.Toast;
  * Motion Arcade for Android TV: a full-screen window onto the game's web page.
  *
  * It adds the things a TV browser cannot do: an icon on the home screen, a
- * screen that stays awake while nobody touches the remote, sound without
- * pressing a button first, and remote buttons handed straight to the game.
+ * screen that stays awake while someone is playing, sound without pressing a
+ * button first, and remote buttons handed straight to the game.
  */
 public class MainActivity extends Activity {
     private static final String PREFS = "motion-arcade";
     private static final String PREF_URL = "url";
     private static final long EXIT_WINDOW_MS = 2500;
+    private static final long GAME_CHECK_MS = 4000;
+    private static final long AWAKE_CHECK_MS = 20000;
 
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
     private String url;
     /** The game page could not be loaded; the error screen is showing. */
     private boolean failed;
+    /** A page loaded, but it is not the game: the address is wrong. */
+    private boolean notGame;
+    /** Counts page loads, so a check started for an earlier page can tell it is out of date. */
+    private int loads;
     private long lastBackAt;
+
+    /** The game says when nobody has played for a while; the TV may then start its screensaver. */
+    private final Runnable awakeCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (failed || notGame) {
+                keepScreenOn(false);
+            } else {
+                web.evaluateJavascript("window.motionArcadeAwake===false",
+                        idle -> keepScreenOn(!"true".equals(idle)));
+            }
+            handler.postDelayed(this, AWAKE_CHECK_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         // Nobody touches the remote during a motion game: keep the screensaver away.
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        keepScreenOn(true);
 
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         url = prefs.getString(PREF_URL, BuildConfig.START_URL);
@@ -56,11 +82,32 @@ public class MainActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(false); // sound without pressing OK first
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
+        // Lets the game know for certain that it is on a TV.
+        settings.setUserAgentString(settings.getUserAgentString() + " MotionArcadeTV/" + BuildConfig.VERSION_NAME);
 
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) showOffline();
+                if (request.isForMainFrame()) showProblem(getString(R.string.problem_offline));
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (request.isForMainFrame() && response.getStatusCode() >= 400) {
+                    showProblem(getString(R.string.problem_http, response.getStatusCode()));
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler sslHandler, SslError error) {
+                sslHandler.cancel();
+                String failing = error.getUrl();
+                if (failing != null && failing.startsWith(url)) showProblem(getString(R.string.problem_secure));
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String finishedUrl) {
+                if (!failed) checkForGameSoon();
             }
         });
 
@@ -68,18 +115,40 @@ public class MainActivity extends Activity {
         load();
     }
 
+    private void keepScreenOn(boolean on) {
+        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
     private void load() {
         failed = false;
+        notGame = false;
+        loads++;
         web.loadUrl(url);
     }
 
-    private void showOffline() {
+    /** A page has loaded. If it is some other page (a mistyped address), say how to get out of it. */
+    private void checkForGameSoon() {
+        final int load = loads;
+        handler.postDelayed(() -> {
+            if (load != loads || failed) return;
+            web.evaluateJavascript("typeof window.motionArcadeCommand", type -> {
+                if (load != loads || failed) return;
+                notGame = !"\"function\"".equals(type);
+                if (notGame) Toast.makeText(this, R.string.not_game_hint, Toast.LENGTH_LONG).show();
+            });
+        }, GAME_CHECK_MS);
+    }
+
+    private void showProblem(String why) {
         failed = true;
+        notGame = false;
+        loads++;
         String page = "<!doctype html><meta name='viewport' content='width=device-width'>"
                 + "<body style='margin:0;height:100vh;display:flex;align-items:center;justify-content:center;"
                 + "background:#07061a;color:#fff;font-family:sans-serif;text-align:center'>"
-                + "<div style='max-width:80%'><h1 style='font-size:5vw;margin:0 0 3vh'>Can&#39;t reach the game</h1>"
-                + "<p style='font-size:2.4vw;opacity:.8;margin:0 0 3vh'>Check this TV&#39;s internet connection.</p>"
+                + "<div style='max-width:80%'><h1 style='font-size:5vw;margin:0 0 3vh'>Can&#39;t open the game</h1>"
+                + "<p style='font-size:2.4vw;opacity:.8;margin:0 0 3vh'>" + TextUtils.htmlEncode(why) + "</p>"
                 + "<p style='font-size:2vw;color:#38e8ff;word-break:break-all;margin:0 0 5vh'>"
                 + TextUtils.htmlEncode(url) + "</p>"
                 + "<p style='font-size:2.4vw;margin:0'>Press <b>OK</b> to try again, or <b>Up</b> to change the address.</p>"
@@ -146,11 +215,16 @@ public class MainActivity extends Activity {
             if (event.getAction() == KeyEvent.ACTION_UP) goBack();
             return true;
         }
+        if (code == KeyEvent.KEYCODE_MENU) {
+            // On remotes that have a Menu button, it changes the address from anywhere.
+            if (event.getAction() == KeyEvent.ACTION_UP) askForAddress();
+            return true;
+        }
 
         String command = commandFor(code);
         if (command == null) return super.dispatchKeyEvent(event);
         if (pressed) {
-            if (failed) {
+            if (failed || notGame) {
                 if (command.equals("ok")) load();
                 else if (command.equals("up")) askForAddress();
             } else {
@@ -163,7 +237,7 @@ public class MainActivity extends Activity {
 
     /** Back first belongs to the game (it leaves a round); pressed twice, it leaves the app. */
     private void goBack() {
-        if (failed) {
+        if (failed || notGame) {
             confirmExit();
             return;
         }
@@ -205,16 +279,21 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         web.onResume();
+        keepScreenOn(true);
+        handler.removeCallbacks(awakeCheck);
+        handler.postDelayed(awakeCheck, AWAKE_CHECK_MS);
     }
 
     @Override
     protected void onPause() {
+        handler.removeCallbacks(awakeCheck);
         web.onPause();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
         web.destroy();
         super.onDestroy();
     }

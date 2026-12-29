@@ -119,6 +119,8 @@ export type CamMessage =
 export type TvMessage =
   | { t: 'welcome'; v: number }
   | { t: 'screen'; screen: string }
+  /** "Still here", sent every second so the phone can tell a dead link from a quiet one. */
+  | { t: 'ping' }
   | { t: 'bye'; reason: 'replaced' };
 
 export function parseMessage<T>(raw: unknown): T | null {

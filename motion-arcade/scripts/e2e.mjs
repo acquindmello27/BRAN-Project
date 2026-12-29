@@ -7,12 +7,14 @@
 //   bot      the game plays a round with its built-in robot player
 //   pair     a "TV" tab and a "phone" tab find each other through the QR code;
 //            a pretend player raises both hands and plays; the link survives
-//            the TV reloading and a second phone taking over
+//            the TV reloading, either side losing its line to the pairing
+//            service, going quiet without closing, and a second phone taking over
 //   camera   the phone page finds a person in real camera pictures (a sample
 //            photo played through the browser's fake camera), with the phone
-//            upright and on its side. Needs ffmpeg; skipped without it.
+//            upright and on its side, and contacts nobody but its own server.
+//            Needs ffmpeg; skipped without it.
 //
-// Options:  --only bot,pair,camera   --shots <folder>   --headed
+// Options:  --only bot,pair,camera   --shots <folder>   --headed   --steps (print each step as it passes)
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -29,6 +31,7 @@ const option = (name, fallback) => {
 const only = option('only', 'bot,pair,camera').split(',');
 const shotDir = path.resolve(root, option('shots', 'test-results'));
 const headed = argv.includes('--headed');
+const showSteps = argv.includes('--steps');
 const SAMPLE_PHOTO = 'https://storage.googleapis.com/mediapipe-assets/pose.jpg';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -109,6 +112,36 @@ function watch(page, name, problems) {
   });
 }
 
+/**
+ * Puts a tap on a page's line to the pairing service, so a check can cut it
+ * the way a blinking Wi-Fi does: the page sees its line close, the service
+ * notices nothing and goes on believing the page is there.
+ */
+async function tapServiceLine(page) {
+  const lines = [];
+  await page.routeWebSocket(/\/peerjs\b/, (ws) => {
+    const server = ws.connectToServer();
+    const line = { ws, cut: false };
+    // A close on one side is passed on to the other, as usual, until the line is cut.
+    ws.onClose((code, reason) => {
+      if (!line.cut) server.close({ code, reason });
+    });
+    server.onClose((code, reason) => {
+      if (!line.cut) ws.close({ code, reason });
+    });
+    lines.push(line);
+  });
+  return {
+    cutUnnoticed() {
+      assert(lines.length > 0, 'the page has no line to the pairing service to cut');
+      for (const line of lines.splice(0)) {
+        line.cut = true;
+        line.ws.close();
+      }
+    },
+  };
+}
+
 /** A readable summary of either page, for failure messages. */
 async function describe(page) {
   try {
@@ -119,7 +152,16 @@ async function describe(page) {
         return node ? node.textContent : undefined;
       };
       if (!m) {
-        return { link: text('link-pill'), tracking: text('track-pill'), perf: text('perf-pill'), progress: text('progress'), error: text('error') };
+        const cam = window.motionArcadeCam;
+        return {
+          link: text('link-pill'),
+          tracking: text('track-pill'),
+          perf: text('perf-pill'),
+          progress: text('progress'),
+          error: text('error'),
+          state: cam && cam.state,
+          redials: cam && cam.link ? cam.link.redials : undefined,
+        };
       }
       const round = (v) => Math.round(v * 100) / 100;
       return {
@@ -146,12 +188,15 @@ async function describe(page) {
   }
 }
 
+let checkStartedAt = Date.now();
+
 async function until(page, what, predicate, timeoutMs = 15000, arg = undefined) {
   try {
     await page.waitForFunction(predicate, arg, { timeout: timeoutMs, polling: 100 });
   } catch {
     throw new Error(`Waited ${timeoutMs / 1000}s for ${what}.\n      ${JSON.stringify(await describe(page))}`);
   }
+  if (showSteps) console.log(`        ${((Date.now() - checkStartedAt) / 1000).toFixed(1).padStart(5)}s  ${what}`);
 }
 
 /** Reads a QR code out of a screenshot, the way a phone camera would. */
@@ -175,6 +220,7 @@ const results = [];
 
 async function check(name, run) {
   const started = Date.now();
+  checkStartedAt = started;
   try {
     const note = await run();
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
@@ -233,6 +279,19 @@ async function botCheck(browser, base) {
     assert(shown.stars === shown.real.stars, `results show ${shown.stars} stars, the game says ${shown.real.stars}`);
 
     await until(page, 'a second round to start', () => window.motionArcade.game.phase === 'countdown', 12000);
+
+    // With nobody playing or pressing anything for long enough, the screensaver is allowed again.
+    assert((await page.evaluate(() => window.motionArcadeAwake)) === true, 'the game should be holding the screen awake while it is played');
+
+    // A browser too old for the game is told so (here by asking for the notice directly).
+    const notice = await page.evaluate(() => {
+      window.motionArcadeBooted = false;
+      window.motionArcadeTooOld();
+      const box = document.getElementById('cannot-start');
+      return box ? box.textContent : '';
+    });
+    assert(/too old/.test(notice), `the "browser too old" notice did not show: "${notice}"`);
+    await page.screenshot({ path: shot('bot-too-old.png') });
     assert(problems.length === 0, problems.join('\n      '));
     return `score ${shown.real.score}, ${shown.real.stars} stars, ${during.fps} pictures a second`;
   } finally {
@@ -249,9 +308,12 @@ async function pairCheck(browser, base, devices, jsQR) {
   try {
     const tv = await tvContext.newPage();
     watch(tv, 'tv', problems);
+    const tvLine = await tapServiceLine(tv);
     await tv.goto(`${base}/?room=${room}`);
     await until(tv, 'the TV to reach the pairing service', () => window.motionArcade && window.motionArcade.signal === 'ready');
     await tv.screenshot({ path: shot('pair-1-tv-waiting.png') });
+    // Someone presses OK while the TV is still waiting for a phone. Nothing should come of it.
+    await tv.keyboard.press('Enter');
 
     // Scan the code off the screen, as a phone would.
     const scanned = await readQr(tv, '.qr-card', jsQR);
@@ -260,6 +322,7 @@ async function pairCheck(browser, base, devices, jsQR) {
 
     const phone = await phoneContext.newPage();
     watch(phone, 'phone', problems);
+    const phoneLine = await tapServiceLine(phone);
     await phone.goto(scanned);
     await phone.screenshot({ path: shot('pair-2-phone-start.png') });
     assert((await phone.inputValue('#room')) === room, 'the phone page did not pick up the code from the link');
@@ -267,7 +330,9 @@ async function pairCheck(browser, base, devices, jsQR) {
     await phone.goto(`${scanned}&fake=1`);
     await phone.click('#start');
 
-    await until(tv, 'the TV to see the phone', () => window.motionArcade.screen === 'ready', 20000);
+    await until(tv, 'the TV to see the phone', () => window.motionArcade.screen !== 'pair', 20000);
+    const firstScreen = await tv.evaluate(() => window.motionArcade.screen);
+    assert(firstScreen === 'ready', `OK pressed before the phone connected started a round by itself (screen "${firstScreen}")`);
     await until(phone, 'the phone to say it is connected', () => /Connected/.test(document.getElementById('link-pill').textContent));
     await tv.waitForTimeout(700);
     await tv.screenshot({ path: shot('pair-3-tv-ready.png') });
@@ -286,12 +351,55 @@ async function pairCheck(browser, base, devices, jsQR) {
     await tv.keyboard.press('Enter'); // OK on the remote
     await until(tv, 'the remote to start a round', () => window.motionArcade.screen === 'play', 5000);
 
+    // The TV's line to the pairing service drops without the service noticing
+    // (the Wi-Fi blinks). The TV has to find its way back by itself.
+    tvLine.cutUnnoticed();
+    await until(tv, 'the TV to notice its line dropped', () => window.motionArcade.signal !== 'ready', 5000);
+    await until(tv, 'the TV to be back with the pairing service', () => window.motionArcade.signal === 'ready', 10000);
+
+    // The link to the phone goes quiet without closing, as it does when a
+    // phone has slept. The phone has to notice and call again, which also
+    // shows that the TV's re-made line takes calls.
+    await tv.evaluate(() => {
+      const conn = window.motionArcade.link.conn;
+      window.quietConn = conn;
+      conn.dataChannel.send = () => {}; // nothing from the TV gets out any more
+    });
+    await until(
+      phone,
+      'the phone to notice the quiet link and call again',
+      () => window.motionArcadeCam.link.redials === 1 && window.motionArcadeCam.state === 'connected',
+      15000,
+    );
+    await until(
+      tv,
+      'poses to arrive over the new connection',
+      () =>
+        window.motionArcade.link.conn !== window.quietConn &&
+        window.motionArcade.link.cameraConnected &&
+        window.motionArcade.tracker.frameAge(performance.now()) < 500,
+      10000,
+    );
+    assert(!/took over/.test(await phone.textContent('#link-pill')), 'the phone was told another phone took over, but it only called again itself');
+
+    // Now the phone's line drops unnoticed, and afterwards the TV reloads. The
+    // phone has to find the TV again through its own re-made line.
+    phoneLine.cutUnnoticed();
+    await phone.waitForTimeout(5000);
+    await tv.reload();
+    await until(tv, 'the phone to find the TV again after losing its line', () => window.motionArcade && window.motionArcade.screen === 'ready', 25000);
+    await tv.keyboard.press('Enter');
+    await until(tv, 'the remote to start a round again', () => window.motionArcade.screen === 'play', 5000);
+    assert((await phone.evaluate(() => window.motionArcadeCam.link.redials)) === 1, 'the phone gave up on a healthy link');
+
     // A second phone takes over as the camera; the first one is told.
     const other = await otherPhoneContext.newPage();
     watch(other, 'second phone', problems);
     await other.goto(`${scanned}&fake=1&autostart=1`);
     await until(other, 'the second phone to connect', () => /Connected/.test(document.getElementById('link-pill').textContent), 20000);
     await until(phone, 'the first phone to step aside', () => /took over/.test(document.getElementById('link-pill').textContent), 10000);
+    // The phone may have dimmed its screen by now to save battery; a first tap wakes it.
+    await phone.mouse.click(195, 420);
     await phone.click('#link-pill');
     await until(other, 'the second phone to step aside in turn', () => /took over/.test(document.getElementById('link-pill').textContent), 15000);
     await until(phone, 'the first phone to be the camera again', () => /Connected/.test(document.getElementById('link-pill').textContent), 10000);
@@ -350,6 +458,22 @@ async function cameraCheck(chromium, base, clip, label, expectedTurn) {
 
     const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true })).newPage();
     watch(phone, 'phone', problems);
+    // The camera page may talk to its own server and to nobody else.
+    const outside = [];
+    phone.on('request', (request) => {
+      const url = request.url();
+      if (!url.startsWith(base) && !/^(data|blob):/.test(url)) outside.push(url);
+    });
+    // Keep hold of the graphics contexts the page makes, to take one away later.
+    await phone.addInitScript(() => {
+      const real = HTMLCanvasElement.prototype.getContext;
+      window.graphicsContexts = [];
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        const made = real.call(this, type, ...rest);
+        if (made && /webgl/.test(type) && !window.graphicsContexts.includes(made)) window.graphicsContexts.push(made);
+        return made;
+      };
+    });
     await phone.goto(`${base}/cam.html?room=${room}`);
     await phone.click('#start');
     await until(phone, 'the phone to find the person', () => /Tracking you/.test(document.getElementById('track-pill').textContent), 120000);
@@ -372,6 +496,32 @@ async function cameraCheck(chromium, base, clip, label, expectedTurn) {
     assert(seen.phone.rotation === expectedTurn, `expected the picture to be turned ${expectedTurn} quarter turns, got ${seen.phone.rotation}`);
     let extra = '';
     if (expectedTurn === 0) {
+      // The browser takes the tracking engine's graphics away, as phones do with
+      // pages left in the background. Tracking has to come back by itself, the
+      // same way as before, and without that being written down as a preference.
+      const lost = await phone.evaluate(() => {
+        const live = window.graphicsContexts.filter((gl) => !gl.isContextLost());
+        const gl = live[live.length - 1];
+        const ext = gl && gl.getExtension('WEBGL_lose_context');
+        if (!ext) return false;
+        window.posesBeforeLoss = window.motionArcadeCam.engineStarts;
+        ext.loseContext();
+        return true;
+      });
+      assert(lost, 'could not take the graphics context away');
+      await until(phone, 'the tracking engine to be made again', () => window.motionArcadeCam.engineStarts > window.posesBeforeLoss, 60000);
+      await until(phone, 'the phone to find the person again', () => /Tracking you/.test(document.getElementById('track-pill').textContent), 60000);
+      await until(
+        tv,
+        'both hands to show up again after the graphics were lost',
+        () => window.motionArcade.tracker.present && window.motionArcade.tracker.hands.every((h) => h.tracked),
+        20000,
+      );
+      const afterLoss = await describe(tv);
+      assert(afterLoss.phone.engine === seen.phone.engine, `tracking came back as ${afterLoss.phone.engine}, it was ${seen.phone.engine}`);
+      const saved = await phone.evaluate(() => window.localStorage.getItem('ma.cam.engine'));
+      assert(saved !== 'CPU', 'losing the graphics once was remembered as "always use the processor"');
+
       // Tapping the speed label swaps the graphics chip for the processor (or back), and the choice sticks.
       const before = seen.phone.engine;
       const wanted = before.endsWith('/GPU') ? 'lite/CPU' : 'lite/GPU';
@@ -385,12 +535,16 @@ async function cameraCheck(chromium, base, clip, label, expectedTurn) {
       );
       const remembered = await phone.evaluate(() => window.localStorage.getItem('ma.cam.engine'));
       assert(remembered === wanted.split('/')[1], `the phone should remember its choice, but stored ${remembered}`);
+      // Shutting down the first engine is when the tracking library tries to send its usage report.
+      const blocked = await phone.evaluate(() => window.motionArcadeCam.blockedReports);
+      assert(blocked >= 1, 'expected the tracking library to try to send a usage report, and the page to stop it');
       await phone.reload();
       await phone.click('#start');
       await until(tv, 'the phone to come back using the remembered choice', (name) => !!window.motionArcade.phone && window.motionArcade.phone.engine === name && window.motionArcade.phone.fps > 0, 60000, wanted);
       const after = await describe(tv);
       extra = `; after a tap ${after.phone.engine} at ${after.phone.inferMs} ms each`;
     }
+    assert(outside.length === 0, `the camera page contacted: ${[...new Set(outside)].join(', ')}`);
     assert(problems.length === 0, problems.join('\n      '));
     return `${seen.phone.fps} pictures a second, ${seen.phone.inferMs} ms each, ${seen.phone.engine}, framing "${seen.framing}"${extra}`;
   } finally {

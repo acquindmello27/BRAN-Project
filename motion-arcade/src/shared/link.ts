@@ -12,6 +12,15 @@ import { camPeerId, tvPeerId } from './room';
 const RETRY_MIN_MS = 1200;
 const RETRY_MAX_MS = 6000;
 const CONNECT_TIMEOUT_MS = 12000;
+const REJOIN_CHECK_MS = 1000;
+/** The TV says "still here" to the phone this often. */
+const PING_EVERY_MS = 1000;
+/** The phone calls the TV again after hearing nothing from it for this long. */
+const SILENT_MS = 4500;
+/** ...or for this long after the page has been asleep, when a dead link is likely. */
+const SILENT_AFTER_SLEEP_MS = 2500;
+/** A timer that fires this late means the page was asleep (phone locked, another app in front). */
+const SLEEP_GAP_MS = 3000;
 /** Skip a pose frame rather than queue it behind this many unsent bytes. */
 const MAX_BUFFERED_BYTES = 2048;
 
@@ -32,11 +41,25 @@ function errorType(err: unknown): string {
   return typeof type === 'string' ? type : 'unknown';
 }
 
+/** Whether a Peer's own line to the pairing service is open; null if that cannot be told. */
+function serviceLineOpen(peer: Peer): boolean | null {
+  try {
+    const line = (peer as unknown as { socket?: { _socket?: { readyState?: unknown } } }).socket;
+    if (!line || !('_socket' in line)) return null;
+    return !!line._socket && line._socket.readyState === 1;
+  } catch {
+    return null;
+  }
+}
+
 /** Keeps one Peer registered with the pairing service, re-registering when the link to it drops. */
 abstract class LinkBase {
   protected peer: Peer | null = null;
   protected closed = false;
+  /** Registered with the pairing service, as far as anyone can tell. */
+  protected signalUp = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private rejoinTimer: ReturnType<typeof setTimeout> | null = null;
   private retryDelay = RETRY_MIN_MS;
 
   constructor(protected readonly cfg: AppConfig) {}
@@ -51,21 +74,18 @@ abstract class LinkBase {
     if (this.closed) return;
     const peer = new Peer(this.peerId(), peerOptions(this.cfg));
     this.peer = peer;
+    this.signalUp = false;
     peer.on('open', () => {
-      if (this.peer !== peer) return;
-      this.retryDelay = RETRY_MIN_MS;
-      this.onPeerOpen();
+      if (this.peer === peer) this.markUp();
     });
-    peer.on('disconnected', () => {
+    const down = () => {
       if (this.peer !== peer) return;
+      this.signalUp = false;
       this.onPeerDown();
       this.scheduleRepair();
-    });
-    peer.on('close', () => {
-      if (this.peer !== peer) return;
-      this.onPeerDown();
-      this.scheduleRepair();
-    });
+    };
+    peer.on('disconnected', down);
+    peer.on('close', down);
     peer.on('error', (err) => {
       if (this.peer !== peer) return;
       this.onPeerError(errorType(err), String((err as Error)?.message || err));
@@ -74,10 +94,19 @@ abstract class LinkBase {
     this.onPeerCreated(peer);
   }
 
+  private markUp(): void {
+    this.clearRejoinTimer();
+    this.retryDelay = RETRY_MIN_MS;
+    this.signalUp = true;
+    this.onPeerOpen();
+  }
+
   /** Throws away the current Peer and registers again from scratch. */
   protected restartPeer(): void {
+    this.clearRejoinTimer();
     const old = this.peer;
     this.peer = null;
+    this.signalUp = false;
     if (old && !old.destroyed) {
       try {
         old.destroy();
@@ -94,21 +123,50 @@ abstract class LinkBase {
       this.retryTimer = null;
       const peer = this.peer;
       if (this.closed || !peer) return;
+      if (!peer.destroyed && !peer.disconnected) return; // nothing is broken
+      this.retryDelay = Math.min(RETRY_MAX_MS, this.retryDelay * 1.6);
       if (peer.destroyed) {
         this.restartPeer();
-      } else if (peer.disconnected) {
-        try {
-          peer.reconnect();
-        } catch {
-          this.restartPeer();
-        }
+        return;
       }
+      try {
+        peer.reconnect();
+      } catch {
+        this.restartPeer();
+        return;
+      }
+      this.watchRejoin(peer);
     }, this.retryDelay);
-    this.retryDelay = Math.min(RETRY_MAX_MS, this.retryDelay * 1.6);
+  }
+
+  /**
+   * After reconnecting, the library waits for the pairing service to say
+   * "open". A service that never noticed the old line drop still remembers us:
+   * it takes the new line without a word, and the library would wait for ever.
+   * So once the new line has been up for a moment, count it as open.
+   */
+  private watchRejoin(peer: Peer): void {
+    this.clearRejoinTimer();
+    let seenUp = 0;
+    const check = () => {
+      this.rejoinTimer = null;
+      if (this.closed || this.peer !== peer || peer.open || peer.disconnected || peer.destroyed) return;
+      if (serviceLineOpen(peer) !== false) seenUp++;
+      if (seenUp >= 2) this.markUp();
+      else this.rejoinTimer = setTimeout(check, REJOIN_CHECK_MS);
+    };
+    this.rejoinTimer = setTimeout(check, REJOIN_CHECK_MS);
+  }
+
+  private clearRejoinTimer(): void {
+    if (this.rejoinTimer) clearTimeout(this.rejoinTimer);
+    this.rejoinTimer = null;
   }
 
   destroy(): void {
     this.closed = true;
+    this.signalUp = false;
+    this.clearRejoinTimer();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     const peer = this.peer;
@@ -139,6 +197,7 @@ export interface HostEvents {
 export class HostLink extends LinkBase {
   private conn: DataConnection | null = null;
   private takenRetries = 0;
+  private readonly pingTimer: ReturnType<typeof setInterval>;
 
   constructor(
     readonly room: string,
@@ -147,6 +206,9 @@ export class HostLink extends LinkBase {
   ) {
     super(cfg);
     ev.onSignal('connecting', '');
+    // A link can die without either end being told (the phone slept, the Wi-Fi
+    // blinked). Hearing this regularly is how the phone knows it has not.
+    this.pingTimer = setInterval(() => this.send({ t: 'ping' }), PING_EVERY_MS);
     this.startPeer();
   }
 
@@ -168,7 +230,8 @@ export class HostLink extends LinkBase {
   }
 
   protected onPeerDown(): void {
-    this.ev.onSignal('lost', '');
+    // While waiting for our own code to come free, the service is reachable.
+    this.ev.onSignal(this.takenRetries > 0 ? 'connecting' : 'lost', '');
   }
 
   protected onPeerError(type: string, message: string): void {
@@ -196,8 +259,9 @@ export class HostLink extends LinkBase {
       const previous = this.conn;
       this.conn = conn;
       if (previous && previous !== conn) {
-        // A newer phone takes over as the camera.
-        this.sendTo(previous, { t: 'bye', reason: 'replaced' });
+        // A newer phone takes over as the camera. The same phone calling again,
+        // because its old link went quiet, needs no telling.
+        if (previous.peer !== conn.peer) this.sendTo(previous, { t: 'bye', reason: 'replaced' });
         setTimeout(() => previous.close(), 250);
       }
       this.sendTo(conn, { t: 'welcome', v: PROTOCOL_VERSION });
@@ -238,6 +302,7 @@ export class HostLink extends LinkBase {
   }
 
   destroy(): void {
+    clearInterval(this.pingTimer);
     const conn = this.conn;
     this.conn = null;
     if (conn) conn.close();
@@ -250,6 +315,7 @@ export type CamState =
   | 'calling' // looking for the TV
   | 'connected'
   | 'tv-offline' // no TV is showing this room code
+  | 'no-route' // the TV is there, but the two cannot reach each other
   | 'replaced' // another phone took over
   | 'unsupported';
 
@@ -260,12 +326,21 @@ export interface CamEvents {
 
 /** Phone side: connects to the TV showing a given room code and streams poses to it. */
 export class CamLink extends LinkBase {
-  private readonly id = camPeerId();
   private conn: DataConnection | null = null;
   private callTimer: ReturnType<typeof setTimeout> | null = null;
   private attemptTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly watchTimer: ReturnType<typeof setInterval>;
   private state: CamState = 'connecting';
+  /** Calls in a row that got no answer at all. */
+  private unanswered = 0;
+  /** When the TV was last heard on the current connection. */
+  private heardAt = 0;
+  /** The TV on the current connection says "still here" regularly. */
+  private pinged = false;
+  private watchedAt = Date.now();
   dropped = 0;
+  /** How often a quiet link was given up and the TV called again. */
+  redials = 0;
 
   constructor(
     readonly room: string,
@@ -274,6 +349,7 @@ export class CamLink extends LinkBase {
   ) {
     super(cfg);
     ev.onState('connecting', '');
+    this.watchTimer = setInterval(() => this.watch(), 1000);
     this.startPeer();
   }
 
@@ -282,12 +358,15 @@ export class CamLink extends LinkBase {
   }
 
   protected peerId(): string {
-    return this.id;
+    // A new name every time: the service may still be holding on to the last one.
+    return camPeerId();
   }
 
   protected onPeerOpen(): void {
     if (this.state === 'replaced') return;
-    if (!this.conn) this.call();
+    // A call still waiting for its answer went out over the old line and may
+    // have been lost with it, so make it again.
+    if (!this.conn || !this.conn.open) this.call();
   }
 
   protected onPeerDown(): void {
@@ -298,6 +377,7 @@ export class CamLink extends LinkBase {
 
   protected onPeerError(type: string, message: string): void {
     if (type === 'peer-unavailable') {
+      this.unanswered = 0;
       this.dropConn();
       this.setState('tv-offline', '');
       this.callSoon(1500);
@@ -320,7 +400,7 @@ export class CamLink extends LinkBase {
     const peer = this.peer;
     if (this.closed || !peer || peer.destroyed || peer.disconnected || this.state === 'replaced') return;
     this.dropConn();
-    if (this.state !== 'tv-offline') this.setState('calling', '');
+    if (this.state !== 'tv-offline' && this.state !== 'no-route') this.setState('calling', '');
     const conn = peer.connect(tvPeerId(this.room), {
       reliable: false,
       serialization: 'raw',
@@ -328,14 +408,21 @@ export class CamLink extends LinkBase {
     });
     this.conn = conn;
     this.attemptTimer = setTimeout(() => {
-      if (this.conn === conn && !conn.open) {
-        this.dropConn();
-        this.callSoon(500);
-      }
+      if (this.conn !== conn || conn.open) return;
+      // Neither an answer nor "no such TV". Either the two cannot reach each
+      // other, or our line to the pairing service died without anyone
+      // noticing. Starting over with a fresh line rules the second out.
+      this.unanswered++;
+      this.dropConn();
+      this.setState(this.unanswered >= 2 ? 'no-route' : 'connecting', '');
+      this.restartPeer();
     }, CONNECT_TIMEOUT_MS);
     conn.on('open', () => {
       if (this.conn !== conn) return;
       this.clearAttemptTimer();
+      this.unanswered = 0;
+      this.heardAt = Date.now();
+      this.pinged = false;
       this.setState('connected', '');
       this.send({ t: 'hello', v: PROTOCOL_VERSION, device: navigator.userAgent });
     });
@@ -343,6 +430,11 @@ export class CamLink extends LinkBase {
       if (this.conn !== conn) return;
       const msg = parseMessage<TvMessage>(data);
       if (!msg) return;
+      this.heardAt = Date.now();
+      if (msg.t === 'ping') {
+        this.pinged = true;
+        return;
+      }
       if (msg.t === 'bye') {
         this.dropConn();
         this.setState('replaced', '');
@@ -366,9 +458,37 @@ export class CamLink extends LinkBase {
     if (this.closed || this.callTimer) return;
     this.callTimer = setTimeout(() => {
       this.callTimer = null;
-      const peer = this.peer;
-      if (peer && peer.open && !this.conn) this.call();
+      if (this.conn || this.state === 'replaced') return;
+      if (this.signalUp) this.call();
+      else this.setState('connecting', ''); // the call goes out when the pairing service is back
     }, delayMs);
+  }
+
+  /** Notices a link that has gone quiet without closing, and calls the TV again. */
+  private watch(): void {
+    const now = Date.now();
+    const slept = now - this.watchedAt > SLEEP_GAP_MS;
+    this.watchedAt = now;
+    // A TV page from before pings existed never sends one; leave its link alone.
+    if (!this.conn || this.state !== 'connected' || !this.pinged) return;
+    if (slept) {
+      // Whatever arrived meanwhile has not been looked at yet. Give the TV a
+      // short while to be heard before deciding.
+      this.heardAt = Math.max(this.heardAt, now - (SILENT_MS - SILENT_AFTER_SLEEP_MS));
+      return;
+    }
+    if (now - this.heardAt > SILENT_MS) {
+      this.redials++;
+      this.redial();
+    }
+  }
+
+  /** Lets go of the connection to the TV, if there is one, and makes a new one. */
+  private redial(): void {
+    if (this.closed) return;
+    this.dropConn();
+    if (this.signalUp) this.call();
+    else this.setState('connecting', '');
   }
 
   private clearAttemptTimer(): void {
@@ -393,8 +513,7 @@ export class CamLink extends LinkBase {
   reclaim(): void {
     if (this.state !== 'replaced') return;
     this.setState('calling', '');
-    const peer = this.peer;
-    if (peer && peer.open) this.call();
+    this.redial();
   }
 
   /** Sends one pose frame; returns false if it was skipped. */
@@ -425,6 +544,7 @@ export class CamLink extends LinkBase {
   }
 
   destroy(): void {
+    clearInterval(this.watchTimer);
     if (this.callTimer) clearTimeout(this.callTimer);
     this.callTimer = null;
     this.dropConn();

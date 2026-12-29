@@ -3,18 +3,28 @@
 // Browsers that offer a screen wake lock get one. The browser engines inside
 // many TVs do not, so a tiny silent video also plays, hidden behind the game:
 // a playing video is what keeps the screen awake there.
+//
+// The video (public/awake.webm) is six seconds of a dark picture with a silent
+// sound track; some older browser engines only count a video that has sound.
+// It was made with:
+//   ffmpeg -f lavfi -i "color=c=0x050416:s=160x90:r=2:d=6" -f lavfi -i "anullsrc=r=48000:cl=mono" \
+//     -t 6 -c:v libvpx -b:v 20k -g 12 -pix_fmt yuv420p -c:a libopus -b:a 6k -shortest awake.webm
 
 interface WakeLockHandle {
   release(): Promise<void>;
   addEventListener(type: 'release', listener: () => void): void;
 }
 
-/**
- * Starts keeping the screen awake. Returns a function to call on every remote
- * key press, which retries anything the browser refused to start by itself.
- */
-export function keepScreenAwake(stage: HTMLElement): () => void {
+export interface ScreenAwake {
+  /** Call on every remote key press: retries anything the browser refused to start by itself. */
+  poke(): void;
+  /** Off lets the TV's screensaver start again; on keeps it away. */
+  want(on: boolean): void;
+}
+
+export function keepScreenAwake(stage: HTMLElement): ScreenAwake {
   const nav = navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<WakeLockHandle> } };
+  let wanted = true;
   let lock: WakeLockHandle | null = null;
   let asking = false;
 
@@ -35,7 +45,18 @@ export function keepScreenAwake(stage: HTMLElement): () => void {
   video.src = new URL('./awake.webm', document.baseURI).href;
   stage.insertBefore(video, stage.firstChild);
 
+  const letGo = () => {
+    const held = lock;
+    lock = null;
+    if (held) held.release().catch(() => {});
+    if (video && !video.paused) video.pause();
+  };
+
   const refresh = () => {
+    if (!wanted) {
+      letGo();
+      return;
+    }
     if (document.visibilityState !== 'visible') return;
     if (nav.wakeLock && !lock && !asking) {
       asking = true;
@@ -44,8 +65,9 @@ export function keepScreenAwake(stage: HTMLElement): () => void {
         .then((handle) => {
           lock = handle;
           handle.addEventListener('release', () => {
-            lock = null;
+            if (lock === handle) lock = null;
           });
+          if (!wanted) letGo();
         })
         .catch(() => {})
         .then(() => {
@@ -64,5 +86,12 @@ export function keepScreenAwake(stage: HTMLElement): () => void {
 
   document.addEventListener('visibilitychange', refresh);
   refresh();
-  return refresh;
+  return {
+    poke: refresh,
+    want(on: boolean): void {
+      if (on === wanted) return;
+      wanted = on;
+      refresh();
+    },
+  };
 }

@@ -65,6 +65,18 @@ export class GameAudio {
     window.setInterval(() => this.schedule(), 60);
   }
 
+  /** Silences everything while the page is out of sight, and brings it back after. */
+  setPaused(paused: boolean): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    try {
+      if (paused && ctx.state === 'running') void ctx.suspend();
+      else if (!paused && ctx.state === 'suspended') void ctx.resume();
+    } catch {
+      // Sound is a nicety; carry on without.
+    }
+  }
+
   toggleMute(): boolean {
     this.muted = !this.muted;
     if (this.master && this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.9, this.ctx.currentTime, 0.02);
