@@ -44,12 +44,17 @@
             spellcheck="false"
           />
         </label>
+        <div class="lens-row" role="group" aria-label="Which camera to use">
+          <span>Camera</span>
+          <button id="lens-front" class="lens" type="button">Front</button>
+          <button id="lens-back" class="lens" type="button">Back</button>
+        </div>
         <button id="start" class="primary" type="button">Start camera</button>
         <p id="progress" class="progress"></p>
         <p id="error" class="error"></p>
         <ol class="tips">
           <li>Tap <b>Start camera</b> and allow camera access.</li>
-          <li>Lean the phone against your TV stand, screen facing the room.</li>
+          <li id="tip-lean">Lean the phone against your TV stand, screen facing the room.</li>
           <li>Step back about 2–3 m (7–10 ft) so it can see you.</li>
         </ol>
         <p class="privacy">Video never leaves this phone. Only stick-figure points are sent to your TV.</p>

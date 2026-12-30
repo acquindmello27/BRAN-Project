@@ -418,6 +418,11 @@ async function pairCheck(browser, base, devices, jsQR) {
     assert((await phone.inputValue('#room')) === room, 'the phone page did not pick up the code from the link');
     // The pretend player stands in for the camera.
     await phone.goto(`${scanned}&fake=1`);
+    // The card offers the back camera, and says which way to lean the phone for it.
+    await phone.click('#lens-back');
+    assert((await phone.evaluate(() => window.motionArcadeCam.lens)) === 'back', 'tapping Back did not choose the back camera');
+    assert(/its back facing/.test(await phone.textContent('#tip-lean')), 'the tip did not change for the back camera');
+    await phone.click('#lens-front');
     await phone.click('#start');
 
     await until(tv, 'the TV to see the phone', () => window.motionArcade.screen !== 'pair', 20000);
@@ -427,6 +432,19 @@ async function pairCheck(browser, base, devices, jsQR) {
     await tv.waitForTimeout(700);
     await tv.screenshot({ path: shot('pair-3-tv-ready.png') });
     await phone.screenshot({ path: shot('pair-4-phone-running.png') });
+
+    // The phone page offers the front or the back camera.
+    assert((await phone.evaluate(() => window.motionArcadeCam.lens)) === 'front', 'the phone did not begin on the front camera');
+    // The remote's arrows choose a way to play.
+    const styleNow = () => tv.evaluate(() => window.motionArcade.style);
+    if ((await tv.evaluate(() => window.motionArcade.screen)) === 'ready') {
+      const before = await styleNow();
+      await tv.keyboard.press('ArrowRight');
+      const after = await styleNow();
+      assert(after !== before, `the right arrow did not change the way to play (still "${after}")`);
+      await tv.keyboard.press('ArrowLeft');
+      assert((await styleNow()) === before, 'the left arrow did not change it back');
+    }
 
     await until(tv, 'raised hands to start the game', () => window.motionArcade.screen === 'play', 12000);
     await until(tv, 'the pretend player to score', () => window.motionArcade.game.score >= 30, 45000);

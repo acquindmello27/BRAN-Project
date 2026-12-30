@@ -453,3 +453,53 @@ body {
   font-size: 26px;
   text-align: right;
 }
+
+/* ------------------------------------------------- ways to play (tiles) */
+
+.style {
+  position: absolute;
+  width: 210px;
+  height: 124px;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 14px 12px 0;
+  border: 3px solid rgba(255, 255, 255, 0.22);
+  border-radius: 28px;
+  background: rgba(10, 8, 34, 0.72);
+  color: #fff;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.style.on {
+  border-color: #a6ff4d;
+  background: rgba(30, 60, 40, 0.82);
+}
+
+.style b {
+  position: relative;
+  display: block;
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.style span {
+  position: relative;
+  display: block;
+  margin-top: 6px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 19px;
+  line-height: 1.2;
+}
+
+/* Fills from the left while a hand rests on the tile. */
+.style i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 100%;
+  background: rgba(56, 232, 255, 0.38);
+}
