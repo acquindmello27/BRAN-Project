@@ -34,16 +34,29 @@
         <p id="pair-status" class="pair-status"></p>
       </section>
 
+      <section id="home" class="screen">
+        <div class="title">
+          <p class="brand">MOTION ARCADE</p>
+          <h1 class="logo small">CHOOSE A GAME</h1>
+        </div>
+      </section>
+
       <section id="ready" class="screen">
         <div class="title">
           <p class="brand">MOTION ARCADE</p>
-          <h1 class="logo">NOVA SLICE</h1>
+          <h1 id="logo" class="logo">NOVA SLICE</h1>
         </div>
-        <div class="panel how">
+        <div id="how-nova" class="panel how">
           <h2>How to play</h2>
           <div class="rule"><canvas id="icon-gem" width="120" height="120"></canvas><p><b>Swipe</b> your hands through the star gems.</p></div>
           <div class="rule"><canvas id="icon-nova" width="120" height="120"></canvas><p><b>Slice the golden star</b> for a Supernova: double points!</p></div>
           <div class="rule"><canvas id="icon-hazard" width="120" height="120"></canvas><p><b>Dodge the dark voids.</b> They cost you points.</p></div>
+        </div>
+        <div id="how-dodge" class="panel how">
+          <h2>How to play</h2>
+          <div class="rule"><span class="glyph gap">↔</span><p><b>Step or lean</b> left and right to line up with the green gap.</p></div>
+          <div class="rule"><span class="glyph beam">↓</span><p><b>Squat</b> under the orange beams.</p></div>
+          <div class="rule"><canvas id="icon-star" width="120" height="120"></canvas><p><b>Stand on the stars</b> for bonus points. No jumping!</p></div>
         </div>
         <div class="panel cam">
           <h2>What the camera sees</h2>
@@ -63,8 +76,8 @@
           </div>
           <p id="res-best" class="res-best"></p>
           <div class="res-stats">
-            <div><b id="res-gems">0</b><span>gems sliced</span></div>
-            <div><b id="res-combo">0</b><span>best combo</span></div>
+            <div><b id="res-gems">0</b><span id="res-gems-label">gems sliced</span></div>
+            <div><b id="res-combo">0</b><span id="res-combo-label">best combo</span></div>
             <div><b id="res-acc">0%</b><span>accuracy</span></div>
           </div>
         </div>

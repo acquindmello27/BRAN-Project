@@ -76,6 +76,8 @@ export class PlayerTracker {
 
   /** While true the anchor follows the player quickly; games freeze it during play. */
   calibrating = true;
+  /** While true the anchor and body size stay exactly where they are, so a game can measure how far the player has moved. */
+  frozen = false;
   /** How far ahead of the newest sample to predict, to hide tracking delay. */
   predictMs = 40;
 
@@ -223,7 +225,7 @@ export class PlayerTracker {
       this.anchorX = sx;
       this.anchorY = sy;
       this.scale = measured;
-    } else {
+    } else if (!this.frozen) {
       // Readings are noisy, so follow them gently: quickly enough to settle while
       // the player finds their spot, slowly during play. Shrinking is slower
       // still, because a player who turns sideways has not become smaller.

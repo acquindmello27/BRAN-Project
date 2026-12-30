@@ -257,6 +257,59 @@ function skip(name, why) {
 
 // ---------------------------------------------------------------- the checks
 
+/** On the home screen, presses OK to choose the game that is lit up. */
+async function pickGame(tv) {
+  if ((await tv.evaluate(() => window.motionArcade.screen)) !== 'home') return;
+  await tv.keyboard.press('Enter');
+  await until(tv, 'OK to choose a game', () => window.motionArcade.screen !== 'home', 5000);
+}
+
+async function dodgeCheck(browser, base) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  const page = await context.newPage();
+  const problems = [];
+  watch(page, 'tv', problems);
+  try {
+    // With a mouse: the home screen offers both games, and Back returns to it.
+    await page.goto(`${base}/?input=pointer`);
+    await until(page, 'the home screen', () => window.motionArcade && window.motionArcade.screen === 'home', 10000);
+    await page.screenshot({ path: shot('dodge-home.png') });
+    await page.locator('#home .card').nth(1).click();
+    await until(page, 'a click to choose Comet Dodge', () => window.motionArcade.screen === 'ready' && window.motionArcade.gameId === 'dodge', 5000);
+    assert((await page.textContent('#logo')) === 'COMET DODGE', 'the first screen does not name the game');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: shot('dodge-ready.png') });
+    await page.keyboard.press('Escape');
+    await until(page, 'Back to return to the games', () => window.motionArcade.screen === 'home', 5000);
+
+    // The robot plays a round.
+    await page.goto(`${base}/?input=bot&game=dodge&seed=7`);
+    await until(page, 'the round to start', () => window.motionArcade && window.motionArcade.screen === 'play', 10000);
+    assert((await page.evaluate(() => window.motionArcade.gameId)) === 'dodge', 'the wrong game started');
+    await until(page, 'the robot to clear six walls', () => window.motionArcade.game.passed >= 6, 45000);
+    await page.screenshot({ path: shot('dodge-play.png') });
+    const during = await page.evaluate(() => ({ walls: window.motionArcade.game.walls, passed: window.motionArcade.game.passed, fps: Math.round(window.motionArcade.fps) }));
+    assert(during.walls === during.passed, `the robot hit ${during.walls - during.passed} of ${during.walls} walls`);
+    await page.evaluate(() => {
+      window.motionArcade.game.clock = 58;
+    });
+    await until(page, 'the results screen', () => window.motionArcade.screen === 'results', 12000);
+    await page.waitForTimeout(2200);
+    const shown = await page.evaluate(() => ({
+      score: document.getElementById('res-score').textContent,
+      label: document.getElementById('res-gems-label').textContent,
+      real: window.motionArcade.game.results(),
+    }));
+    await page.screenshot({ path: shot('dodge-results.png') });
+    assert(shown.score === String(shown.real.score), `results show ${shown.score}, the game says ${shown.real.score}`);
+    assert(shown.label === 'walls cleared', `the results are labelled "${shown.label}"`);
+    assert(problems.length === 0, problems.join('\n      '));
+    return `${during.passed} of ${during.walls} walls cleared, score ${shown.real.score}, ${during.fps} pictures a second`;
+  } finally {
+    await context.close();
+  }
+}
+
 async function botCheck(browser, base) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await context.newPage();
@@ -359,7 +412,8 @@ async function quickCheck(browser, base, devices, jsQR) {
     await phone.goto(`${scanned}&fake=1`);
     started = Date.now();
     await phone.click('#start');
-    await until(tv, 'the TV to see the phone', () => window.motionArcade.screen === 'ready', 40000);
+    await until(tv, 'the TV to see the phone', () => ['home', 'ready'].includes(window.motionArcade.screen), 40000);
+    await pickGame(tv);
     const pairMs = Date.now() - started;
     await until(phone, 'the phone to say it is connected', () => /Connected/.test(document.getElementById('link-pill').textContent));
     const route = await routeOf(tv);
@@ -373,7 +427,8 @@ async function quickCheck(browser, base, devices, jsQR) {
     // The TV page reloads and takes its old code again; the phone finds it by itself.
     started = Date.now();
     await tv.reload();
-    await until(tv, 'the phone to reconnect after the TV reloaded', () => window.motionArcade && window.motionArcade.screen === 'ready', 60000);
+    await until(tv, 'the phone to reconnect after the TV reloaded', () => window.motionArcade && ['home', 'ready'].includes(window.motionArcade.screen), 60000);
+    await pickGame(tv);
     const backMs = Date.now() - started;
     assert((await tv.evaluate(() => window.motionArcade.room)) === room, 'the TV did not keep its code over a reload');
 
@@ -427,7 +482,15 @@ async function pairCheck(browser, base, devices, jsQR) {
 
     await until(tv, 'the TV to see the phone', () => window.motionArcade.screen !== 'pair', 20000);
     const firstScreen = await tv.evaluate(() => window.motionArcade.screen);
-    assert(firstScreen === 'ready', `OK pressed before the phone connected started a round by itself (screen "${firstScreen}")`);
+    assert(firstScreen === 'home', `OK pressed before the phone connected chose a game by itself (screen "${firstScreen}")`);
+    await tv.waitForTimeout(400);
+    await tv.screenshot({ path: shot('pair-3a-tv-home.png') });
+    // Right and left move between the games; OK chooses the first one.
+    await tv.keyboard.press('ArrowRight');
+    assert(await tv.evaluate(() => document.querySelectorAll('#home .card')[1].classList.contains('on')), 'the right arrow did not move to the second game');
+    await tv.keyboard.press('ArrowLeft');
+    await pickGame(tv);
+    assert((await tv.evaluate(() => window.motionArcade.gameId)) === 'nova', 'OK on the first card did not choose Nova Slice');
     await until(phone, 'the phone to say it is connected', () => /Connected/.test(document.getElementById('link-pill').textContent));
     await tv.waitForTimeout(700);
     await tv.screenshot({ path: shot('pair-3-tv-ready.png') });
@@ -455,7 +518,8 @@ async function pairCheck(browser, base, devices, jsQR) {
 
     // The TV page reloads (a remote's Back button, a browser crash): the phone finds it again by itself.
     await tv.reload();
-    await until(tv, 'the phone to reconnect after the TV reloaded', () => window.motionArcade && window.motionArcade.screen === 'ready', 25000);
+    await until(tv, 'the phone to reconnect after the TV reloaded', () => window.motionArcade && ['home', 'ready'].includes(window.motionArcade.screen), 25000);
+    await pickGame(tv);
     await tv.keyboard.press('Enter'); // OK on the remote
     await until(tv, 'the remote to start a round', () => window.motionArcade.screen === 'play', 5000);
 
@@ -495,7 +559,8 @@ async function pairCheck(browser, base, devices, jsQR) {
     phoneLine.cutUnnoticed();
     await phone.waitForTimeout(5000);
     await tv.reload();
-    await until(tv, 'the phone to find the TV again after losing its line', () => window.motionArcade && window.motionArcade.screen === 'ready', 25000);
+    await until(tv, 'the phone to find the TV again after losing its line', () => window.motionArcade && ['home', 'ready'].includes(window.motionArcade.screen), 25000);
+    await pickGame(tv);
     await tv.keyboard.press('Enter');
     await until(tv, 'the remote to start a round again', () => window.motionArcade.screen === 'play', 5000);
     assert((await phone.evaluate(() => window.motionArcadeCam.link.redials)) === 1, 'the phone gave up on a healthy link');
@@ -678,6 +743,7 @@ try {
     await check(name, () => quickCheck(browser, server.base, playwright.devices, jsQR));
   }
   if (only.includes('bot')) await check('The game plays a round with the robot player', () => botCheck(browser, server.base));
+  if (only.includes('bot')) await check('The home screen offers both games and the robot plays Comet Dodge', () => dodgeCheck(browser, server.base));
   if (only.includes('pair')) {
     await check('A phone pairs with the TV and a pretend player plays', () => pairCheck(browser, server.base, playwright.devices, jsQR));
   }
