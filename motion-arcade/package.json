@@ -1,0 +1,30 @@
+{
+  "name": "motion-arcade",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Motion games on your TV, with your phone as the camera.",
+  "scripts": {
+    "setup": "node scripts/fetch-assets.mjs",
+    "postinstall": "node scripts/fetch-assets.mjs --soft",
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "start": "node server/index.mjs",
+    "test": "vitest run",
+    "e2e": "node scripts/e2e.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/fredoka": "^6.0.0",
+    "@mediapipe/tasks-vision": "^1.5.0",
+    "express": "^4.22.3",
+    "peer": "^1.0.2",
+    "peerjs": "^1.5.5",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "jsqr": "^1.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

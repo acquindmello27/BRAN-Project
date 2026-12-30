@@ -1,0 +1,10 @@
+node_modules/
+dist/
+# Fetched by `npm run setup` (MediaPipe runtime + pose models)
+public/mediapipe/
+public/models/
+# Test output
+test-results/
+*.log
+# Made by scripts/make-preview.mjs
+preview/

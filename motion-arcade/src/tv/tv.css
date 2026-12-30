@@ -1,0 +1,455 @@
+/*
+ * The TV screen. Everything is laid out in a fixed 1920×1080 "stage" that is
+ * scaled to fit the display, and written in plain, long-established CSS so it
+ * also works in the older browser engines some TVs ship with.
+ */
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+}
+
+body {
+  cursor: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  transform-origin: 0 0;
+  /* Swiping on a touch screen plays the game; it must not scroll or zoom the page. */
+  touch-action: none;
+  background: #050416;
+  color: #fff;
+  font-family: 'Fredoka Variable', 'Fredoka', system-ui, 'Segoe UI', Roboto, sans-serif;
+}
+
+#game {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  display: block;
+}
+
+.screen {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  display: none;
+}
+
+.screen.on {
+  display: block;
+  animation: fade-in 0.35s ease-out;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.brand {
+  margin: 0;
+  color: #38e8ff;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+}
+
+/* ------------------------------------------------------------- pairing */
+
+#pair {
+  background: rgba(5, 4, 22, 0.5);
+}
+
+.pair-text {
+  position: absolute;
+  left: 130px;
+  top: 150px;
+  width: 940px;
+}
+
+.pair-text h1 {
+  margin: 18px 0 46px;
+  font-size: 104px;
+  font-weight: 700;
+  line-height: 1.02;
+}
+
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.steps li {
+  display: flex;
+  align-items: flex-start;
+  margin-bottom: 28px;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 42px;
+  line-height: 1.25;
+}
+
+.steps b {
+  color: #fff;
+  font-weight: 600;
+}
+
+.num {
+  flex: none;
+  width: 68px;
+  height: 68px;
+  margin-right: 28px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #38e8ff, #7a6bff);
+  color: #0a0822;
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 68px;
+  text-align: center;
+}
+
+.fine {
+  margin: 40px 0 0;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 28px;
+}
+
+.qr-card {
+  position: absolute;
+  left: 1190px;
+  top: 140px;
+  width: 580px;
+  box-sizing: border-box;
+  padding: 44px 50px 34px;
+  border-radius: 48px;
+  background: #fff;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
+  color: #0a0822;
+  text-align: center;
+}
+
+#qr {
+  display: block;
+  width: 460px;
+  height: 460px;
+  margin: 0 auto;
+}
+
+.qr-or {
+  margin: 20px 0 2px;
+  color: #6a6790;
+  font-size: 24px;
+}
+
+.qr-url {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+  word-break: break-all;
+}
+
+.qr-code {
+  margin: 14px 0 0;
+  color: #6a6790;
+  font-size: 30px;
+}
+
+.qr-code b {
+  margin-left: 12px;
+  color: #0a0822;
+  font-size: 46px;
+  letter-spacing: 0.14em;
+}
+
+.pair-status {
+  position: absolute;
+  left: 130px;
+  top: 960px;
+  width: 1000px;
+  margin: 0;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 30px;
+}
+
+/* --------------------------------------------------------------- ready */
+
+.title {
+  position: absolute;
+  left: 0;
+  top: 56px;
+  width: 1920px;
+  text-align: center;
+}
+
+.logo {
+  display: inline-block;
+  margin: 6px 0 0;
+  background: linear-gradient(90deg, #38e8ff, #a98bff 50%, #ff5fd2);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: #a98bff;
+  -webkit-text-fill-color: transparent;
+  font-size: 150px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.05;
+}
+
+.panel {
+  position: absolute;
+  top: 330px;
+  width: 500px;
+  box-sizing: border-box;
+  padding: 30px 34px;
+  border: 2px solid rgba(255, 255, 255, 0.1);
+  border-radius: 36px;
+  background: rgba(10, 8, 34, 0.74);
+}
+
+.panel.how {
+  left: 96px;
+}
+
+.panel.cam {
+  left: 1324px;
+}
+
+.panel h2 {
+  margin: 0 0 18px;
+  color: #38e8ff;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.rule {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.rule canvas {
+  flex: none;
+  width: 104px;
+  height: 104px;
+  margin-right: 18px;
+}
+
+.rule p {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 30px;
+  line-height: 1.25;
+}
+
+.rule b {
+  color: #fff;
+  font-weight: 600;
+}
+
+#camview {
+  display: block;
+  width: 424px;
+  height: 318px;
+  margin: 0 auto;
+  border-radius: 20px;
+  background: #06051a;
+}
+
+.hint {
+  min-height: 42px;
+  margin: 16px 0 0;
+  color: #ffc233;
+  font-size: 32px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.hint.good {
+  color: #7dff9b;
+}
+
+/* Playing with a mouse or the robot: there is no camera to show. */
+.no-camera .panel.cam {
+  display: none;
+}
+
+/* A click starts the game, so there is no gesture to show progress for. */
+.pointer .meter {
+  visibility: hidden;
+}
+
+/* ------------------------------------------------------------- results */
+
+.results-card {
+  position: absolute;
+  left: 510px;
+  top: 96px;
+  width: 900px;
+  box-sizing: border-box;
+  padding: 44px 60px 40px;
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  border-radius: 48px;
+  background: rgba(10, 8, 34, 0.88);
+  text-align: center;
+}
+
+.res-score {
+  margin: 4px 0 0;
+  font-size: 210px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.res-stars {
+  margin: 10px 0 0;
+}
+
+.res-stars svg {
+  width: 110px;
+  height: 110px;
+  margin: 0 10px;
+  fill: rgba(255, 255, 255, 0.14);
+}
+
+.res-stars svg.on {
+  fill: #ffe066;
+  animation: star-pop 0.45s ease-out both;
+}
+
+@keyframes star-pop {
+  0% {
+    transform: scale(0.3);
+  }
+  60% {
+    transform: scale(1.25);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.res-best {
+  min-height: 44px;
+  margin: 14px 0 0;
+  color: #ffe066;
+  font-size: 36px;
+  font-weight: 600;
+}
+
+.res-stats {
+  display: flex;
+  justify-content: space-around;
+  margin-top: 26px;
+}
+
+.res-stats div {
+  width: 240px;
+}
+
+.res-stats b {
+  display: block;
+  font-size: 64px;
+  font-weight: 700;
+}
+
+.res-stats span {
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 26px;
+}
+
+/* ------------------------------------------------- start prompt, banners */
+
+.go {
+  position: absolute;
+  left: 360px;
+  top: 856px;
+  width: 1200px;
+  display: none;
+  text-align: center;
+}
+
+.go.on {
+  display: block;
+}
+
+.meter {
+  width: 640px;
+  height: 26px;
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.meter-fill {
+  width: 0;
+  height: 26px;
+  border-radius: 13px;
+  background: linear-gradient(90deg, #38e8ff, #a6ff4d);
+}
+
+.go-text {
+  margin: 16px 0 0;
+  font-size: 56px;
+  font-weight: 700;
+  text-shadow: 0 4px 0 rgba(8, 6, 30, 0.9);
+}
+
+.go-sub {
+  margin: 4px 0 0;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 28px;
+  text-shadow: 0 2px 0 rgba(8, 6, 30, 0.9);
+}
+
+.banner {
+  position: absolute;
+  left: 360px;
+  top: 452px;
+  width: 1200px;
+  box-sizing: border-box;
+  padding: 36px 40px;
+  display: none;
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  border-radius: 40px;
+  background: rgba(10, 8, 34, 0.92);
+  font-size: 52px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.banner.on {
+  display: block;
+}
+
+.corner {
+  position: absolute;
+  left: 1124px;
+  top: 966px;
+  width: 700px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 26px;
+  text-align: right;
+}

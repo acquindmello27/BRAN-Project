@@ -1,0 +1,72 @@
+# Publishes Motion Arcade (in motion-arcade/) as a website with GitHub Pages,
+# so the TV and the phone can open it. The Android TV app is built too and
+# offered for download from the same site, at tv/motion-arcade-tv.apk.
+#
+# One-time setup: repository Settings > Pages > Source: "GitHub Actions".
+name: Publish Motion Arcade
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'motion-arcade/**'
+      - '.github/workflows/motion-arcade-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - id: pages
+        uses: actions/configure-pages@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: motion-arcade/package-lock.json
+      - name: Build the web app
+        working-directory: motion-arcade
+        run: |
+          npm ci
+          npm run setup
+          npm run build
+          npm test
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build the Android TV app, pointed at this site
+        id: apk
+        continue-on-error: true
+        working-directory: motion-arcade/android-tv
+        run: ./gradlew --no-daemon assembleDebug "-PstartUrl=${{ steps.pages.outputs.base_url }}/"
+      - name: Offer the TV app for download from the site
+        if: steps.apk.outcome == 'success'
+        run: |
+          mkdir -p motion-arcade/dist/tv
+          cp motion-arcade/android-tv/app/build/outputs/apk/debug/app-debug.apk motion-arcade/dist/tv/motion-arcade-tv.apk
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: motion-arcade/dist
+
+  deploy:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
