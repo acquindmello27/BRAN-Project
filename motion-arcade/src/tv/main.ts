@@ -15,6 +15,8 @@ import { Avatar } from './avatar';
 import { keepScreenAwake } from './awake';
 import { clamp } from './filters';
 import { CLASSIC, FIELD, NovaSlice, STYLES, type Style } from './games/nova-slice/game';
+import { CometDodge, type Body } from './games/comet-dodge/game';
+import { renderDodgeHud, renderDodgeMarker, renderDodgeWorld } from './games/comet-dodge/render';
 import { clearTextCache, renderHud, renderWorld } from './games/nova-slice/render';
 import { buildSprites } from './games/nova-slice/sprites';
 import { HandFx } from './handfx';
@@ -24,7 +26,13 @@ import { View } from './view';
 
 installErrorOverlay();
 
-type Screen = 'pair' | 'ready' | 'play' | 'results';
+type Screen = 'pair' | 'home' | 'ready' | 'play' | 'results';
+type GameId = 'nova' | 'dodge';
+const GAMES: { id: GameId; name: string; blurb: string }[] = [
+  { id: 'nova', name: 'Nova Slice', blurb: 'Swipe your hands through flying star gems.' },
+  { id: 'dodge', name: 'Comet Dodge', blurb: 'Step, lean and squat through the gaps.' },
+];
+const STORE_GAME = 'ma.game';
 type Mode = 'camera' | 'pointer' | 'bot';
 
 const STORE_ROOM = 'ma.tv.room';
@@ -74,6 +82,12 @@ const els = {
   resBest: el<HTMLElement>('res-best'),
   resGems: el<HTMLElement>('res-gems'),
   resCombo: el<HTMLElement>('res-combo'),
+  resGemsLabel: el<HTMLElement>('res-gems-label'),
+  resComboLabel: el<HTMLElement>('res-combo-label'),
+  home: el<HTMLElement>('home'),
+  logo: el<HTMLElement>('logo'),
+  howNova: el<HTMLElement>('how-nova'),
+  howDodge: el<HTMLElement>('how-dodge'),
   resAcc: el<HTMLElement>('res-acc'),
 };
 
@@ -89,6 +103,11 @@ const tracker = new PlayerTracker();
 const avatar = new Avatar();
 const handFx = new HandFx();
 const game = new NovaSlice(Number(params.get('seed')) || (Date.now() & 0x7fffffff));
+const dodge = new CometDodge((Number(params.get('seed')) || (Date.now() & 0x7fffffff)) + 1);
+/** Where the player's body is, for games played with the whole body. */
+const body: Body = { present: false, x: 0, y: 0 };
+let current: GameId = (params.get('game') || storage.get(STORE_GAME)) === 'dodge' ? 'dodge' : 'nova';
+let finalScore = 0;
 const poseFrame = createPoseFrame();
 
 const predict = Number(params.get('predict'));
@@ -111,9 +130,8 @@ let signal: HostSignal = 'connecting';
 let phone: Extract<CamMessage, { t: 'status' }> | null = null;
 let phonePaused = false;
 let style: Style = STYLES.find((s) => s.id === storage.get(STORE_STYLE)) || CLASSIC;
-const bestKey = (s: Style): string => (s === CLASSIC ? STORE_BEST : `${STORE_BEST}.${s.id}`);
-let best = Number(storage.get(bestKey(style))) || 0;
-const tileHold = TILE.centers.map(() => 0);
+const bestKey = (): string => (current === 'dodge' ? 'ma.dodge.best' : style === CLASSIC ? STORE_BEST : `${STORE_BEST}.${style.id}`);
+let best = Number(storage.get(bestKey())) || 0;
 let keyStart = false;
 let debug = params.get('debug') === '1';
 
@@ -330,30 +348,51 @@ function show(next: Screen): void {
   if (next === 'play') enterRoundStep();
   else leaveRoundStep();
   els.pair.classList.toggle('on', next === 'pair');
+  els.home.classList.toggle('on', next === 'home');
   els.ready.classList.toggle('on', next === 'ready');
+  if (next === 'ready') {
+    setText(els.logo, current === 'dodge' ? 'COMET DODGE' : 'NOVA SLICE');
+    els.howNova.style.display = current === 'nova' ? '' : 'none';
+    els.howDodge.style.display = current === 'dodge' ? '' : 'none';
+    for (const t of tiles) t.el.style.display = current === 'nova' ? '' : 'none';
+    gamesTile.el.style.display = mode === 'bot' ? 'none' : '';
+  }
+  clearHover(readyHovers);
+  clearHover(cards);
+  tracker.frozen = next === 'play' && current === 'dodge';
   els.results.classList.toggle('on', next === 'results');
-  els.go.classList.toggle('on', next === 'ready' || next === 'results');
+  els.go.classList.toggle('on', next === 'home' || next === 'ready' || next === 'results');
+  els.go.classList.toggle('no-meter', next === 'home');
   tracker.calibrating = next !== 'play';
   audio.intensity = next === 'play' ? 1 : 0;
   const again = next === 'results';
-  setText(
-    els.goText,
-    mode === 'camera'
-      ? `Raise both hands to ${again ? 'play again' : 'start'}`
-      : mode === 'pointer'
-        ? `Click or tap to ${again ? 'play again' : 'start'}`
-        : 'Demo starting…',
-  );
-  setText(
-    els.goSub,
-    mode === 'camera'
-      ? again
-        ? 'or press OK on the remote'
-        : 'Hold one hand over a tile to change the game'
-      : mode === 'pointer'
-        ? 'Move the pointer to swipe'
-        : '',
-  );
+  if (next === 'home') {
+    setText(els.goText, mode === 'camera' ? 'Hold a hand over a game to choose it' : 'Click or tap a game');
+    setText(els.goSub, mode === 'camera' ? 'or use the arrows and OK on the remote' : '');
+  } else {
+    setText(
+      els.goText,
+      mode === 'camera'
+        ? `Raise both hands to ${again ? 'play again' : 'start'}`
+        : mode === 'pointer'
+          ? `Click or tap to ${again ? 'play again' : 'start'}`
+          : 'Demo starting…',
+    );
+    setText(
+      els.goSub,
+      mode === 'camera'
+        ? again
+          ? 'or press OK on the remote'
+          : current === 'nova'
+            ? 'Hold one hand over a tile to change the game'
+            : 'Stand in the middle, with room to step to each side'
+        : mode === 'pointer'
+          ? current === 'dodge'
+            ? 'Move the pointer across to change lanes, to the bottom to squat'
+            : 'Move the pointer to swipe'
+          : '',
+    );
+  }
   if (link) link.send({ t: 'screen', screen: next });
 }
 
@@ -371,70 +410,172 @@ function takeStart(): boolean {
   return gesture || key;
 }
 
-/** The tiles on the first screen, one for each way to play. */
-const tiles = STYLES.map((s, i) => {
+/** Something on screen that a hand resting on it picks, the way a finger would press it. */
+interface Hover {
+  el: HTMLElement;
+  fill: HTMLElement;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  held: number;
+  seconds: number;
+  enabled: () => boolean;
+  pick: () => void;
+}
+
+function makeHover(
+  parent: HTMLElement,
+  cls: string,
+  box: { x: number; y: number; w: number; h: number },
+  title: string,
+  blurb: string,
+  seconds: number,
+  enabled: () => boolean,
+  pick: () => void,
+): Hover {
   const tile = document.createElement('button');
   tile.type = 'button';
-  tile.className = 'style';
-  tile.style.left = `${TILE.centers[i] - TILE.width / 2}px`;
-  tile.style.top = `${TILE.tops[i]}px`;
+  tile.className = `style ${cls}`;
+  tile.style.left = `${box.x}px`;
+  tile.style.top = `${box.y}px`;
+  tile.style.width = `${box.w}px`;
+  tile.style.height = `${box.h}px`;
   const fill = document.createElement('i');
   const name = document.createElement('b');
-  name.textContent = s.name;
-  const blurb = document.createElement('span');
-  blurb.textContent = s.blurb;
-  tile.append(fill, name, blurb);
-  // A click or tap picks the tile, and must not also count as "start".
+  name.textContent = title;
+  tile.append(fill, name);
+  if (blurb) {
+    const text = document.createElement('span');
+    text.textContent = blurb;
+    tile.append(text);
+  }
+  // A click or tap picks it, and must not also count as "start".
   tile.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
-    chooseStyle(s);
+    touched();
+    pick();
   });
-  els.ready.appendChild(tile);
-  return { tile, fill };
-});
+  parent.appendChild(tile);
+  return { el: tile, fill, ...box, held: 0, seconds, enabled, pick };
+}
+
+function watchHover(list: Hover[], dt: number, allowed: boolean): void {
+  for (const t of list) {
+    let over = false;
+    if (allowed && mode === 'camera' && t.enabled()) {
+      for (const hand of input.hands) {
+        if (!hand.active) continue;
+        if (hand.x < t.x - TILE.reach || hand.x > t.x + t.w + TILE.reach) continue;
+        if (hand.y < t.y - TILE.reach || hand.y > t.y + t.h + TILE.reach) continue;
+        over = true;
+      }
+    }
+    const held = over ? t.held + dt : 0;
+    if (held !== t.held) {
+      t.held = held;
+      t.fill.style.width = `${Math.min(100, Math.round((held / t.seconds) * 100))}%`;
+    }
+    if (held >= t.seconds) {
+      t.held = 0;
+      t.fill.style.width = '0%';
+      t.pick();
+    }
+  }
+}
+
+function clearHover(list: Hover[]): void {
+  for (const t of list) {
+    t.held = 0;
+    t.fill.style.width = '0%';
+  }
+}
+
+/** The tiles on a game's first screen: one for each way to play Nova Slice, and one that leads back to the games. */
+const tiles: Hover[] = STYLES.map((s, i) =>
+  makeHover(
+    els.ready,
+    '',
+    { x: TILE.centers[i] - TILE.width / 2, y: TILE.tops[i], w: TILE.width, h: TILE.height },
+    s.name,
+    s.blurb,
+    TILE.holdSeconds,
+    () => current === 'nova' && s !== style,
+    () => chooseStyle(s),
+  ),
+);
+const gamesTile = makeHover(els.ready, 'back', { x: 585, y: 580, w: 210, h: 84 }, '‹ Games', '', 0.9, () => true, () => goHome());
+const readyHovers = [...tiles, gamesTile];
+
+/** The two big cards on the home screen, one beside each shoulder. */
+let homeIndex = Math.max(0, GAMES.findIndex((g) => g.id === current));
+const cards: Hover[] = GAMES.map((g, i) =>
+  makeHover(els.home, 'card', { x: i === 0 ? 400 : 1140, y: 340, w: 380, h: 270 }, g.name, g.blurb, 0.9, () => true, () => chooseGame(g.id)),
+);
+
+function showHomeChoice(): void {
+  cards.forEach((c, i) => c.el.classList.toggle('on', i === homeIndex));
+}
+
+function goHome(): void {
+  if (mode === 'bot') return;
+  homeIndex = Math.max(0, GAMES.findIndex((g) => g.id === current));
+  showHomeChoice();
+  audio.tick();
+  show('home');
+  input.resetStart();
+}
+
+function chooseGame(id: GameId): void {
+  current = id;
+  storage.set(STORE_GAME, id);
+  best = Number(storage.get(bestKey())) || 0;
+  audio.tick();
+  show('ready');
+  input.resetStart();
+}
 
 function showStyle(): void {
-  tiles.forEach((t, i) => t.tile.classList.toggle('on', STYLES[i] === style));
+  tiles.forEach((t, i) => t.el.classList.toggle('on', STYLES[i] === style));
 }
 
 function chooseStyle(next: Style): void {
   if (next === style) return;
   style = next;
   storage.set(STORE_STYLE, style.id);
-  best = Number(storage.get(bestKey(style))) || 0;
+  best = Number(storage.get(bestKey())) || 0;
   showStyle();
   audio.tick();
 }
 
-/** A hand resting on a tile picks it, the way a finger would press it. */
-function watchTiles(dt: number): void {
-  // Two raised hands mean "start", not "choose".
-  const choosing = mode === 'camera' && input.startProgress === 0;
-  for (let i = 0; i < tiles.length; i++) {
-    let over = false;
-    if (choosing && STYLES[i] !== style) {
-      for (const hand of input.hands) {
-        if (!hand.active) continue;
-        if (Math.abs(hand.x - TILE.centers[i]) > TILE.width / 2 + TILE.reach) continue;
-        if (hand.y < TILE.tops[i] - TILE.reach || hand.y > TILE.tops[i] + TILE.height + TILE.reach) continue;
-        over = true;
-      }
+/** Where the body is, measured from where it stood when the round began. */
+function readBody(dt: number): void {
+  if (mode === 'camera') {
+    const j = tracker.joints;
+    body.present = tracker.present;
+    body.x = (j[LM.LEFT_SHOULDER * 2] + j[LM.RIGHT_SHOULDER * 2]) / 2;
+    body.y = (j[LM.LEFT_SHOULDER * 2 + 1] + j[LM.RIGHT_SHOULDER * 2 + 1]) / 2;
+  } else if (mode === 'pointer') {
+    // The pointer is the player: across for the lanes, near the bottom to squat.
+    const hand = input.hands[1];
+    body.present = true;
+    if (hand.active) {
+      body.x = (hand.x - FIELD.cx) / FIELD.unit;
+      body.y = hand.y > 820 ? 1 : 0;
     }
-    const held = over ? tileHold[i] + dt : 0;
-    if (held !== tileHold[i]) {
-      tileHold[i] = held;
-      tiles[i].fill.style.width = `${Math.min(100, Math.round((held / TILE.holdSeconds) * 100))}%`;
-    }
-    if (held >= TILE.holdSeconds) {
-      tileHold[i] = 0;
-      tiles[i].fill.style.width = '0%';
-      chooseStyle(STYLES[i]);
-    }
+  } else {
+    const want = dodge.wanted();
+    const step = 3.6 * dt;
+    body.present = true;
+    body.x += clamp(want.x - body.x, -step, step);
+    body.y += clamp(want.y - body.y, -step, step);
   }
 }
 
 function beginRound(now: number): void {
-  game.begin(style);
+  body.x = body.y = 0;
+  if (current === 'dodge') dodge.begin();
+  else game.begin(style);
   show('play');
   input.resetStart();
   keyStart = false;
@@ -445,16 +586,25 @@ function beginRound(now: number): void {
 
 function abortRound(to: Screen): void {
   game.stop();
+  dodge.stop();
   show(to);
   input.resetStart();
 }
 
 function showResults(now: number): void {
-  const r = game.results();
+  const d = dodge.results();
+  const n = game.results();
+  const r =
+    current === 'dodge'
+      ? { score: d.score, stars: d.stars, sliced: d.passed, bestCombo: d.bestStreak, accuracy: d.accuracy }
+      : n;
+  setText(els.resGemsLabel, current === 'dodge' ? 'walls cleared' : 'gems sliced');
+  setText(els.resComboLabel, current === 'dodge' ? 'best streak' : 'best combo');
+  finalScore = r.score;
   const record = r.score > best;
   if (record) {
     best = r.score;
-    storage.set(bestKey(style), String(best));
+    storage.set(bestKey(), String(best));
   }
   resultsAt = now;
   resultsScore = 0;
@@ -475,7 +625,41 @@ function showResults(now: number): void {
   keyStart = false;
 }
 
+function playDodgeEvents(): void {
+  for (const e of dodge.events) {
+    switch (e.type) {
+      case 'count':
+        audio.count();
+        break;
+      case 'go':
+        audio.go();
+        break;
+      case 'pass':
+        audio.slice(e.streak);
+        break;
+      case 'hit':
+        audio.hazard();
+        break;
+      case 'star':
+        audio.nova();
+        break;
+      case 'tick':
+        audio.tick();
+        break;
+      case 'timeUp':
+        audio.timeUp();
+        break;
+      default:
+        break;
+    }
+  }
+}
+
 function playEvents(): void {
+  if (current === 'dodge') {
+    playDodgeEvents();
+    return;
+  }
   for (const e of game.events) {
     switch (e.type) {
       case 'count':
@@ -529,7 +713,16 @@ function step(now: number, dt: number): void {
 
   switch (screen) {
     case 'pair':
-      if (live) show('ready');
+      if (live) show(mode === 'bot' ? 'ready' : 'home');
+      break;
+
+    case 'home':
+      if (now - lastLinkedAt > 1500 || now - lastLiveAt > 8000) {
+        show('pair');
+        break;
+      }
+      if (!live) banner = CAMERA_PAUSED;
+      watchHover(cards, dt, true);
       break;
 
     case 'ready':
@@ -538,7 +731,8 @@ function step(now: number, dt: number): void {
         break;
       }
       if (!live) banner = CAMERA_PAUSED;
-      watchTiles(dt);
+      // Two raised hands mean "start", not "choose".
+      watchHover(readyHovers, dt, input.startProgress === 0);
       if (takeStart()) beginRound(now);
       break;
 
@@ -554,6 +748,14 @@ function step(now: number, dt: number): void {
       } else if (now - lastPresentAt > 1000) {
         paused = true;
         banner = 'Step back into view to keep playing';
+      }
+      if (current === 'dodge') {
+        readBody(dt);
+        dodge.update(dt, body, paused);
+        playEvents();
+        audio.intensity = dodge.multiplier > 2 ? 2 : 1;
+        if (dodge.phase === 'done') showResults(now);
+        break;
       }
       game.update(dt, input.hands, paused);
       playEvents();
@@ -695,9 +897,9 @@ function updatePanels(now: number): void {
     }
   }
 
-  if (screen === 'results' && resultsScore !== game.score) {
+  if (screen === 'results' && resultsScore !== finalScore) {
     const t = clamp((now - resultsAt) / 900, 0, 1);
-    resultsScore = Math.round(game.score * (1 - (1 - t) * (1 - t)));
+    resultsScore = Math.round(finalScore * (1 - (1 - t) * (1 - t)));
     els.resScore.textContent = String(resultsScore);
   }
 
@@ -739,7 +941,7 @@ function drawDebug(now: number): void {
 function draw(now: number, dt: number): void {
   const seconds = now / 1000;
   const playing = screen === 'play';
-  const shake = playing ? game.shake : 0;
+  const shake = playing ? (current === 'dodge' ? dodge.shake : game.shake) : 0;
   view.shakeX = shake ? (Math.random() - 0.5) * 34 * shake : 0;
   view.shakeY = shake ? (Math.random() - 0.5) * 34 * shake : 0;
 
@@ -749,10 +951,14 @@ function draw(now: number, dt: number): void {
   ctx.drawImage(sprites.background, 0, 0);
 
   if (screen !== 'pair') {
+    const dodging = playing && current === 'dodge';
+    if (dodging) renderDodgeWorld(ctx, dodge, sprites, view);
     if (mode === 'camera') avatar.render(ctx, view, tracker, FIELD, input.hands, dt);
-    if (playing) renderWorld(ctx, game, sprites, view, seconds);
+    else if (dodging) renderDodgeMarker(ctx, view, body.x, body.y);
+    if (playing && !dodging) renderWorld(ctx, game, sprites, view, seconds);
     handFx.render(ctx, view, sprites.glows);
-    if (playing) renderHud(ctx, game, sprites, view, best, seconds);
+    if (dodging) renderDodgeHud(ctx, dodge, view, best, seconds);
+    else if (playing) renderHud(ctx, game, sprites, view, best, seconds);
   }
   if (debug) drawDebug(now);
 }
@@ -844,7 +1050,8 @@ function command(name: Command): boolean {
   switch (name) {
     case 'ok':
       // Starts a round where one can start; elsewhere it only wakes the sound.
-      if (screen === 'ready' || screen === 'results') keyStart = true;
+      if (screen === 'home') chooseGame(GAMES[homeIndex].id);
+      else if (screen === 'ready' || screen === 'results') keyStart = true;
       return true;
     case 'down':
       audio.toggleMute();
@@ -854,7 +1061,13 @@ function command(name: Command): boolean {
       return true;
     case 'left':
     case 'right': {
-      if (screen !== 'ready') return false;
+      if (screen === 'home') {
+        homeIndex = (homeIndex + (name === 'left' ? GAMES.length - 1 : 1)) % GAMES.length;
+        showHomeChoice();
+        audio.tick();
+        return true;
+      }
+      if (screen !== 'ready' || current !== 'nova') return false;
       const at = STYLES.indexOf(style) + (name === 'left' ? -1 : 1);
       chooseStyle(STYLES[(at + STYLES.length) % STYLES.length]);
       return true;
@@ -863,6 +1076,10 @@ function command(name: Command): boolean {
       if (screen === 'results') {
         show('ready');
         input.resetStart();
+        return true;
+      }
+      if (screen === 'ready' && mode !== 'bot') {
+        goHome();
         return true;
       }
       if (screen !== 'play') return false;
@@ -928,7 +1145,8 @@ window.addEventListener('pointerdown', () => {
   touched();
   // TV browsers turn the remote's OK button into a click.
   if (mode === 'camera') {
-    if (screen === 'ready' || screen === 'results') keyStart = true;
+    if (screen === 'home') chooseGame(GAMES[homeIndex].id);
+    else if (screen === 'ready' || screen === 'results') keyStart = true;
     fillTheTv();
   }
 });
@@ -940,6 +1158,7 @@ fitStage();
 paintIcon('icon-gem', sprites.gems[0].whole);
 paintIcon('icon-nova', sprites.nova.whole);
 paintIcon('icon-hazard', sprites.hazard);
+paintIcon('icon-star', sprites.nova.whole);
 if (mode !== 'camera') {
   document.body.classList.add('no-camera');
   if (mode === 'pointer') document.body.classList.add('pointer');
@@ -948,7 +1167,8 @@ if (mode !== 'camera') {
 // Touch screens only count a finger as "the user did something" when it lifts.
 for (const type of ['pointerup', 'touchend', 'click']) window.addEventListener(type, () => audio.unlock());
 showStyle();
-show(mode === 'camera' ? 'pair' : 'ready');
+showHomeChoice();
+show(mode === 'camera' ? 'pair' : mode === 'bot' ? 'ready' : 'home');
 audio.unlock();
 
 // Start the font download now; the canvas picks it up once it arrives.
@@ -974,7 +1194,12 @@ void loadConfig().then((loaded) => {
 
 // A handle for automated tests and for poking around from a console.
 (window as unknown as { motionArcade: unknown }).motionArcade = {
-  game,
+  get game() {
+    return current === 'dodge' ? dodge : game;
+  },
+  get gameId() {
+    return current;
+  },
   tracker,
   get screen() {
     return screen;

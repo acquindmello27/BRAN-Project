@@ -76,7 +76,7 @@ function stamp(g: CanvasRenderingContext2D, text: string, px: number, color: str
  * Text with a dark outline, readable over anything. `zoom` scales it for
  * animation without drawing the text again.
  */
-function label(
+export function label(
   g: CanvasRenderingContext2D,
   view: View,
   text: string,
