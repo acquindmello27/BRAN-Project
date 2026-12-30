@@ -14,7 +14,7 @@ import { GameAudio } from './audio';
 import { Avatar } from './avatar';
 import { keepScreenAwake } from './awake';
 import { clamp } from './filters';
-import { FIELD, NovaSlice } from './games/nova-slice/game';
+import { CLASSIC, FIELD, NovaSlice, STYLES, type Style } from './games/nova-slice/game';
 import { clearTextCache, renderHud, renderWorld } from './games/nova-slice/render';
 import { buildSprites } from './games/nova-slice/sprites';
 import { HandFx } from './handfx';
@@ -29,6 +29,12 @@ type Mode = 'camera' | 'pointer' | 'bot';
 
 const STORE_ROOM = 'ma.tv.room';
 const STORE_BEST = 'ma.nova.best';
+const STORE_STYLE = 'ma.nova.style';
+/** The tiles for choosing a way to play: where they sit on the stage, and how long a hand rests on one to pick it. */
+// They sit around the player's head: one beside each shoulder, one overhead.
+const TILE = { width: 210, height: 124, tops: [400, 262, 400], centers: [690, 960, 1230], reach: 24, holdSeconds: 0.7 };
+/** With nobody starting another round, the results give way to the first screen again. */
+const RESULTS_STAY_MS = 30000;
 const RESULTS_LOCK_MS = 2500;
 /** With nobody playing or pressing anything for this long, the TV may start its screensaver. */
 const AWAKE_FOR_MS = 10 * 60 * 1000;
@@ -104,7 +110,10 @@ let room = '';
 let signal: HostSignal = 'connecting';
 let phone: Extract<CamMessage, { t: 'status' }> | null = null;
 let phonePaused = false;
-let best = Number(storage.get(STORE_BEST)) || 0;
+let style: Style = STYLES.find((s) => s.id === storage.get(STORE_STYLE)) || CLASSIC;
+const bestKey = (s: Style): string => (s === CLASSIC ? STORE_BEST : `${STORE_BEST}.${s.id}`);
+let best = Number(storage.get(bestKey(style))) || 0;
+const tileHold = TILE.centers.map(() => 0);
 let keyStart = false;
 let debug = params.get('debug') === '1';
 
@@ -335,7 +344,16 @@ function show(next: Screen): void {
         ? `Click or tap to ${again ? 'play again' : 'start'}`
         : 'Demo starting…',
   );
-  setText(els.goSub, mode === 'camera' ? 'or press OK on the remote' : mode === 'pointer' ? 'Move the pointer to swipe' : '');
+  setText(
+    els.goSub,
+    mode === 'camera'
+      ? again
+        ? 'or press OK on the remote'
+        : 'Hold one hand over a tile to change the game'
+      : mode === 'pointer'
+        ? 'Move the pointer to swipe'
+        : '',
+  );
   if (link) link.send({ t: 'screen', screen: next });
 }
 
@@ -353,8 +371,70 @@ function takeStart(): boolean {
   return gesture || key;
 }
 
+/** The tiles on the first screen, one for each way to play. */
+const tiles = STYLES.map((s, i) => {
+  const tile = document.createElement('button');
+  tile.type = 'button';
+  tile.className = 'style';
+  tile.style.left = `${TILE.centers[i] - TILE.width / 2}px`;
+  tile.style.top = `${TILE.tops[i]}px`;
+  const fill = document.createElement('i');
+  const name = document.createElement('b');
+  name.textContent = s.name;
+  const blurb = document.createElement('span');
+  blurb.textContent = s.blurb;
+  tile.append(fill, name, blurb);
+  // A click or tap picks the tile, and must not also count as "start".
+  tile.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    chooseStyle(s);
+  });
+  els.ready.appendChild(tile);
+  return { tile, fill };
+});
+
+function showStyle(): void {
+  tiles.forEach((t, i) => t.tile.classList.toggle('on', STYLES[i] === style));
+}
+
+function chooseStyle(next: Style): void {
+  if (next === style) return;
+  style = next;
+  storage.set(STORE_STYLE, style.id);
+  best = Number(storage.get(bestKey(style))) || 0;
+  showStyle();
+  audio.tick();
+}
+
+/** A hand resting on a tile picks it, the way a finger would press it. */
+function watchTiles(dt: number): void {
+  // Two raised hands mean "start", not "choose".
+  const choosing = mode === 'camera' && input.startProgress === 0;
+  for (let i = 0; i < tiles.length; i++) {
+    let over = false;
+    if (choosing && STYLES[i] !== style) {
+      for (const hand of input.hands) {
+        if (!hand.active) continue;
+        if (Math.abs(hand.x - TILE.centers[i]) > TILE.width / 2 + TILE.reach) continue;
+        if (hand.y < TILE.tops[i] - TILE.reach || hand.y > TILE.tops[i] + TILE.height + TILE.reach) continue;
+        over = true;
+      }
+    }
+    const held = over ? tileHold[i] + dt : 0;
+    if (held !== tileHold[i]) {
+      tileHold[i] = held;
+      tiles[i].fill.style.width = `${Math.min(100, Math.round((held / TILE.holdSeconds) * 100))}%`;
+    }
+    if (held >= TILE.holdSeconds) {
+      tileHold[i] = 0;
+      tiles[i].fill.style.width = '0%';
+      chooseStyle(STYLES[i]);
+    }
+  }
+}
+
 function beginRound(now: number): void {
-  game.begin();
+  game.begin(style);
   show('play');
   input.resetStart();
   keyStart = false;
@@ -374,7 +454,7 @@ function showResults(now: number): void {
   const record = r.score > best;
   if (record) {
     best = r.score;
-    storage.set(STORE_BEST, String(best));
+    storage.set(bestKey(style), String(best));
   }
   resultsAt = now;
   resultsScore = 0;
@@ -458,6 +538,7 @@ function step(now: number, dt: number): void {
         break;
       }
       if (!live) banner = CAMERA_PAUSED;
+      watchTiles(dt);
       if (takeStart()) beginRound(now);
       break;
 
@@ -492,6 +573,9 @@ function step(now: number, dt: number): void {
         keyStart = false;
       } else if (takeStart()) {
         beginRound(now);
+      } else if (now - resultsAt > RESULTS_STAY_MS) {
+        show('ready');
+        input.resetStart();
       }
       break;
   }
@@ -768,7 +852,19 @@ function command(name: Command): boolean {
     case 'up':
       debug = !debug;
       return true;
+    case 'left':
+    case 'right': {
+      if (screen !== 'ready') return false;
+      const at = STYLES.indexOf(style) + (name === 'left' ? -1 : 1);
+      chooseStyle(STYLES[(at + STYLES.length) % STYLES.length]);
+      return true;
+    }
     case 'back':
+      if (screen === 'results') {
+        show('ready');
+        input.resetStart();
+        return true;
+      }
       if (screen !== 'play') return false;
       abortRound(mode === 'camera' && !cameraLive(performance.now()) ? 'pair' : 'ready');
       return true;
@@ -786,6 +882,8 @@ function commandForKey(e: KeyboardEvent): Command | null {
   }
   if (key === 'ArrowDown' || key === 'Down' || code === 40) return 'down';
   if (key === 'ArrowUp' || key === 'Up' || code === 38) return 'up';
+  if (key === 'ArrowLeft' || key === 'Left' || code === 37) return 'left';
+  if (key === 'ArrowRight' || key === 'Right' || code === 39) return 'right';
   if (key === 'Escape' || key === 'Backspace' || key === 'GoBack' || key === 'BrowserBack') return 'back';
   if (code === 4 || code === 27 || code === 166 || code === 461 || code === 10009) return 'back';
   return null;
@@ -849,6 +947,7 @@ if (mode !== 'camera') {
 }
 // Touch screens only count a finger as "the user did something" when it lifts.
 for (const type of ['pointerup', 'touchend', 'click']) window.addEventListener(type, () => audio.unlock());
+showStyle();
 show(mode === 'camera' ? 'pair' : 'ready');
 audio.unlock();
 
@@ -894,6 +993,9 @@ void loadConfig().then((loaded) => {
   },
   get link() {
     return link;
+  },
+  get style() {
+    return style.id;
   },
   get awake() {
     return awakeWanted;

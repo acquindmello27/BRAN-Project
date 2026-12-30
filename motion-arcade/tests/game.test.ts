@@ -9,6 +9,7 @@ import {
   REACH,
   ROUND_SECONDS,
   STAR_SCORES,
+  STYLES,
   makeRandom,
   starsFor,
 } from '../src/tv/games/nova-slice/game';
@@ -273,5 +274,53 @@ describe('random numbers', () => {
       expect(v).toBeGreaterThanOrEqual(0);
       expect(v).toBeLessThan(1);
     }
+  });
+});
+
+describe('ways to play', () => {
+  function watchRound(styleId: string, seed: number) {
+    const style = STYLES.find((s) => s.id === styleId)!;
+    const game = new NovaSlice(seed);
+    game.begin(style);
+    let voids = 0;
+    const seen = new Set<object>();
+    for (let i = 0; i < 60 * 80 && game.phase !== 'done'; i++) {
+      game.update(DT, NO_HANDS, false);
+      for (const b of game.bodies) {
+        if (b.alive && b.kind === HAZARD && !seen.has(b) && b.y > STAGE_H) {
+          seen.add(b);
+          voids++;
+        } else if (!b.alive) seen.delete(b);
+      }
+    }
+    return { launched: game.launched, voids, game };
+  }
+
+  it('Chill never throws a void, and Turbo throws far more gems than Classic', () => {
+    for (const seed of [3, 11, 42]) {
+      const chill = watchRound('chill', seed);
+      const classic = watchRound('classic', seed);
+      const turbo = watchRound('turbo', seed);
+      expect(chill.voids).toBe(0);
+      expect(classic.voids).toBeGreaterThan(0);
+      expect(chill.launched).toBeGreaterThan(30);
+      expect(chill.launched).toBeLessThan(classic.launched);
+      expect(turbo.launched).toBeGreaterThan(classic.launched * 1.4);
+    }
+  });
+
+  it('each one can be beaten for three stars, and asks more as it gets harder', () => {
+    for (const style of STYLES) {
+      const game = new NovaSlice(5);
+      const bot = new BotInput(FIELD, () => game.targets());
+      game.begin(style);
+      for (let i = 0; i < 60 * 120 && game.phase !== 'done'; i++) {
+        bot.update(0, DT);
+        game.update(DT, bot.hands, false);
+      }
+      expect(game.results().stars).toBe(3);
+    }
+    expect(STYLES[0].stars[2]).toBeLessThan(STYLES[1].stars[2]);
+    expect(STYLES[1].stars[2]).toBeLessThan(STYLES[2].stars[2]);
   });
 });

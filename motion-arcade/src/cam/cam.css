@@ -347,3 +347,36 @@ body.dimmed #dim {
     grid-column: 1;
   }
 }
+
+/* Front or back camera, chosen before starting. */
+.lens-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 8px 8px 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--soft);
+  font-size: 16px;
+}
+
+.lens-row span {
+  flex: 1;
+}
+
+.lens {
+  min-width: 84px;
+  padding: 10px 12px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+}
+
+.lens.on {
+  border-color: var(--accent);
+  background: rgba(56, 232, 255, 0.18);
+}

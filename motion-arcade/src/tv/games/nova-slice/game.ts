@@ -24,6 +24,29 @@ export const COUNTDOWN_SECONDS = 3;
 /** Scores that earn one, two and three stars. */
 export const STAR_SCORES = [300, 700, 1100];
 
+/** A way to play: how busy the sky gets and how many stars a score earns. */
+export interface Style {
+  id: 'chill' | 'classic' | 'turbo';
+  name: string;
+  blurb: string;
+  /** Seconds between waves are multiplied by this. */
+  pace: number;
+  /** Added to the number of gems in a wave. */
+  extra: number;
+  /** How often voids appear, compared with Classic. None at 0. */
+  voids: number;
+  /** Roughly when the golden stars fly, in seconds into the round. */
+  novas: number[];
+  stars: number[];
+}
+
+export const STYLES: Style[] = [
+  { id: 'chill', name: 'Chill', blurb: 'No voids. Great for little ones.', pace: 1.3, extra: -1, voids: 0, novas: [16, 38], stars: [200, 450, 700] },
+  { id: 'classic', name: 'Classic', blurb: 'The real thing.', pace: 1, extra: 0, voids: 1, novas: [19, 41], stars: STAR_SCORES },
+  { id: 'turbo', name: 'Turbo', blurb: 'Twice the gems, twice the voids.', pace: 0.62, extra: 1, voids: 1.8, novas: [13, 30, 46], stars: [700, 1400, 2100] },
+];
+export const CLASSIC = STYLES[1];
+
 export const GEM = 0;
 export const HAZARD = 1;
 export const NOVA = 2;
@@ -158,14 +181,15 @@ export function makeRandom(seed: number): () => number {
   };
 }
 
-export function starsFor(score: number): number {
+export function starsFor(score: number, steps: readonly number[] = STAR_SCORES): number {
   let stars = 0;
-  for (const needed of STAR_SCORES) if (score >= needed) stars++;
+  for (const needed of steps) if (score >= needed) stars++;
   return stars;
 }
 
 export class NovaSlice {
   phase: Phase = 'idle';
+  style: Style = CLASSIC;
   /** Seconds played this round. */
   clock = 0;
   timeLeft = ROUND_SECONDS;
@@ -235,7 +259,8 @@ export class NovaSlice {
   }
 
   /** Starts a new round with a 3-2-1 countdown. */
-  begin(): void {
+  begin(style: Style = this.style): void {
+    this.style = style;
     this.phase = 'countdown';
     this.countdown = COUNTDOWN_SECONDS;
     this.clock = 0;
@@ -254,7 +279,7 @@ export class NovaSlice {
     this.bannerAge = 0;
     this.queue.length = 0;
     this.nextWaveAt = 0.5;
-    this.novaTimes = [19 + this.random() * 4, 41 + this.random() * 4];
+    this.novaTimes = style.novas.map((at) => at + this.random() * 4);
     for (const b of this.bodies) b.alive = false;
     for (const h of this.halves) h.life = 0;
     for (const r of this.rings) r.life = 0;
@@ -274,7 +299,7 @@ export class NovaSlice {
   results(): Results {
     return {
       score: this.score,
-      stars: starsFor(this.score),
+      stars: starsFor(this.score, this.style.stars),
       sliced: this.sliced,
       launched: this.launched,
       bestCombo: this.bestCombo,
@@ -383,7 +408,7 @@ export class NovaSlice {
   private planWave(): void {
     const t = this.clock;
     const p = clamp(t / ROUND_SECONDS, 0, 1);
-    const size = t < 5 ? 1 : clamp(Math.round(0.7 + p * 3.3 + this.random() * 1.6), 1, 5);
+    const size = t < 5 ? 1 : clamp(Math.round(0.7 + p * 3.3 + this.random() * 1.6) + this.style.extra, 1, 5);
     const style = this.random();
 
     if (size >= 3 && style < 0.3) {
@@ -416,12 +441,12 @@ export class NovaSlice {
       }
     }
 
-    if (t > 9 && this.random() < 0.14 + 0.28 * p) {
+    if (t > 9 && this.random() < (0.14 + 0.28 * p) * this.style.voids) {
       const apexX = this.between(ZONE.left + 100, ZONE.right - 100);
       this.schedule(t + this.between(0, 0.3), HAZARD, apexX + this.between(-200, 200), apexX, this.between(260, 520));
     }
 
-    this.nextWaveAt = t + 2.25 - 0.8 * p + size * 0.1;
+    this.nextWaveAt = t + (2.25 - 0.8 * p + size * 0.1) * this.style.pace;
   }
 
   private between(lo: number, hi: number): number {

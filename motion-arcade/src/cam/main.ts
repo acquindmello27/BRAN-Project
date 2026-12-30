@@ -21,7 +21,7 @@ installErrorOverlay();
 blockUsageReports();
 
 const STORE_ROOM = 'ma.cam.room';
-const STORE_CAMERA = 'ma.cam.camera';
+const STORE_CAMERA = 'ma.cam.lens';
 const STORE_ENGINE = 'ma.cam.engine';
 /** Tracking slower than this per picture (in ms) is worth trying the other way. */
 const SLOW_TRACKING_MS = 40;
@@ -52,6 +52,9 @@ const els = {
   perfPill: el<HTMLButtonElement>('perf-pill'),
   trackPill: el<HTMLDivElement>('track-pill'),
   flip: el<HTMLButtonElement>('flip'),
+  lensFront: el<HTMLButtonElement>('lens-front'),
+  lensBack: el<HTMLButtonElement>('lens-back'),
+  tipLean: el<HTMLLIElement>('tip-lean'),
   dimBtn: el<HTMLButtonElement>('dim-btn'),
   room: el<HTMLInputElement>('room'),
   start: el<HTMLButtonElement>('start'),
@@ -80,6 +83,10 @@ let frontCamera = true;
 let starting = false;
 let running = false;
 let switching = false;
+let lens: 'front' | 'back' | 'wide' = ((): 'front' | 'back' | 'wide' => {
+  const asked = params.get('camera') || storage.get(STORE_CAMERA);
+  return asked === 'back' || asked === 'wide' ? asked : 'front';
+})();
 let dimmed = false;
 let hasPose = false;
 let lastTouchAt = performance.now();
@@ -197,7 +204,7 @@ async function start(): Promise<void> {
   try {
     void keepAwake();
     // Ask for the camera first, so the permission prompt directly follows the tap.
-    if (!fake) await openCamera(null);
+    if (!fake) await openCamera(lens);
     const cfg = await configPromise;
     if (!link || link.room !== room) {
       if (link) link.destroy();
@@ -231,7 +238,6 @@ async function start(): Promise<void> {
     renderLink();
     if (fake) startSyntheticLoop();
     else startVideoLoop();
-    if (!fake) void restoreSavedCamera();
   } catch (err) {
     setProgress('');
     setError(describeError(err));
@@ -251,13 +257,25 @@ function stopCamera(): void {
   stream = null;
 }
 
-function currentDeviceId(): string {
-  const track = stream ? stream.getVideoTracks()[0] : null;
-  const settings = track && track.getSettings ? track.getSettings() : null;
-  return (settings && settings.deviceId) || '';
+/** Which of the phone's cameras looks at the player. */
+type Lens = 'front' | 'back' | 'wide';
+const LENS_NAMES: Record<Lens, string> = { front: 'Front', back: 'Back', wide: 'Back, wide' };
+
+function wideCamera(): MediaDeviceInfo | undefined {
+  return cameras.find((c) => /ultra.?wide/i.test(c.label) && !/front/i.test(c.label));
 }
 
-async function openCamera(deviceId: string | null): Promise<void> {
+function showLens(): void {
+  els.lensFront.classList.toggle('on', lens === 'front');
+  els.lensBack.classList.toggle('on', lens !== 'front');
+  els.flip.textContent = `Camera: ${LENS_NAMES[lens]}`;
+  els.tipLean.textContent =
+    lens === 'front'
+      ? 'Lean the phone against your TV stand, screen facing the room.'
+      : 'Lean the phone against your TV stand, its back facing the room.';
+}
+
+async function openCamera(want: Lens): Promise<void> {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     const err = new Error('insecure context');
     err.name = 'InsecureContext';
@@ -265,22 +283,36 @@ async function openCamera(deviceId: string | null): Promise<void> {
   }
   stopCamera(); // iOS allows one open camera at a time
   const height = Number(params.get('res')) || 480;
-  const video: MediaTrackConstraints = {
+  const size: MediaTrackConstraints = {
     // 4:3 uses the whole sensor: more of the room than a 16:9 crop.
     width: { ideal: Math.round((height * 4) / 3) },
     height: { ideal: height },
     frameRate: { ideal: Number(params.get('fps')) || 30 },
   };
-  if (deviceId) video.deviceId = { exact: deviceId };
-  else video.facingMode = 'user';
-
-  stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  const wide = want === 'wide' ? wideCamera() : undefined;
+  const pick: MediaTrackConstraints = wide
+    ? { deviceId: { exact: wide.deviceId } }
+    : { facingMode: want === 'front' ? 'user' : { exact: 'environment' } };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { ...size, ...pick }, audio: false });
+  } catch (err) {
+    const name = (err as { name?: string }).name;
+    if (name !== 'OverconstrainedError' && name !== 'NotFoundError') throw err;
+    // No such camera on this device: any camera is better than none.
+    stream = await navigator.mediaDevices.getUserMedia({ video: size, audio: false });
+  }
   const track = stream.getVideoTracks()[0];
   const settings = track.getSettings ? track.getSettings() : {};
   cameraLabel = track.label || 'Camera';
   frontCamera = settings.facingMode
     ? settings.facingMode === 'user'
     : !/back|rear|environment/i.test(cameraLabel);
+  // Say which camera is really open, whatever was asked for.
+  if (settings.facingMode || /front|back|rear/i.test(cameraLabel)) {
+    lens = frontCamera ? 'front' : wide ? 'wide' : 'back';
+  } else {
+    lens = want;
+  }
   els.view.classList.toggle('mirror', frontCamera);
   els.video.srcObject = stream;
   await els.video.play();
@@ -292,24 +324,18 @@ async function openCamera(deviceId: string | null): Promise<void> {
     cameras = [];
   }
   els.flip.hidden = cameras.length < 2;
+  showLens();
 }
 
-async function restoreSavedCamera(): Promise<void> {
-  const saved = storage.get(STORE_CAMERA);
-  if (!saved || saved === cameraLabel) return;
-  const match = cameras.find((c) => c.label === saved);
-  if (match) await switchCamera(match.deviceId, false);
-}
-
-async function switchCamera(deviceId: string, remember: boolean): Promise<void> {
+async function switchCamera(want: Lens, remember: boolean): Promise<void> {
   if (switching) return;
   switching = true;
   try {
-    await openCamera(deviceId);
-    if (remember) storage.set(STORE_CAMERA, cameraLabel);
+    await openCamera(want);
+    if (remember) storage.set(STORE_CAMERA, want);
   } catch {
     try {
-      await openCamera(null);
+      await openCamera('front');
     } catch (err) {
       setError(describeError(err));
     }
@@ -320,13 +346,22 @@ async function switchCamera(deviceId: string, remember: boolean): Promise<void> 
   }
 }
 
+/** Front, back, and the wide back camera where the phone has one. */
 function nextCamera(): void {
-  if (cameras.length < 2 || switching) return;
-  const at = cameras.findIndex((c) => c.deviceId === currentDeviceId());
-  const next = cameras[(at + 1) % cameras.length];
-  void switchCamera(next.deviceId, true).then(() => {
-    els.flip.textContent = cameraLabel ? `Camera: ${cameraLabel}` : 'Switch camera';
-  });
+  if (switching) return;
+  const next: Lens = lens === 'front' ? 'back' : lens === 'back' && wideCamera() ? 'wide' : 'front';
+  void switchCamera(next, true);
+}
+
+/** The choice on the first card, before or after the camera is on. */
+function chooseLens(want: Lens): void {
+  if (running && !fake) {
+    void switchCamera(want, true);
+    return;
+  }
+  lens = want;
+  storage.set(STORE_CAMERA, want);
+  showLens();
 }
 
 interface WakeLockHandle {
@@ -729,7 +764,7 @@ function tick(): void {
       // The camera itself went quiet. Phones pause it for a call or another
       // app, and do not always hand it back; opening it again does.
       lastReopenAt = now;
-      void switchCamera(currentDeviceId(), false);
+      void switchCamera(lens, false);
     }
   }
 
@@ -759,6 +794,9 @@ els.room.addEventListener('keydown', (e) => {
 });
 els.start.addEventListener('click', () => void start());
 els.flip.addEventListener('click', nextCamera);
+els.lensFront.addEventListener('click', () => chooseLens('front'));
+els.lensBack.addEventListener('click', () => chooseLens('back'));
+showLens();
 els.perfPill.addEventListener('click', toggleEngine);
 els.dimBtn.addEventListener('click', () => setDim(true));
 els.linkPill.addEventListener('click', () => {
@@ -787,7 +825,7 @@ document.addEventListener('visibilitychange', () => {
   const track = stream ? stream.getVideoTracks()[0] : null;
   if (!track || track.readyState === 'ended') {
     lastReopenAt = performance.now();
-    void switchCamera(currentDeviceId(), false);
+    void switchCamera(lens, false);
   } else if (els.video.paused) {
     void els.video.play().catch(() => {});
   }
@@ -817,6 +855,9 @@ window.setInterval(tick, 1000);
   },
   get engine() {
     return engine ? engine.delegate : null;
+  },
+  get lens() {
+    return lens;
   },
   /** How many times a tracking engine has been started. */
   get engineStarts() {
